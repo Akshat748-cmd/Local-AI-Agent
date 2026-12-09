@@ -17,7 +17,7 @@ from app.database.models import Base, SchemaMigrationModel
 
 logger = get_logger(__name__)
 
-CURRENT_SCHEMA_VERSION = 6
+CURRENT_SCHEMA_VERSION = 8
 
 
 class DatabaseManager:
@@ -104,6 +104,8 @@ class DatabaseManager:
                 self._migrate_projects_v4(session)
                 self._migrate_crawls_v5(session)
                 self._migrate_fast_crawler_v6(session)
+                self._migrate_crawl_quality_v7(session)
+                self._migrate_crawl_analysis_v8(session)
                 migrations = [
                     (1, "initial_sqlite_persistence_schema"),
                     (2, "website_intelligence_reports_schema"),
@@ -111,6 +113,8 @@ class DatabaseManager:
                     (4, "projects_and_project_scoping_schema"),
                     (5, "multi_page_crawler_and_fts_schema"),
                     (6, "fast_concurrent_incremental_crawler_schema"),
+                    (7, "crawl_data_quality_links_images_schema"),
+                    (8, "crawl_brand_kit_tech_keywords_schema"),
                 ]
                 for ver, mig_name in migrations:
                     existing = session.scalar(
@@ -495,6 +499,53 @@ class DatabaseManager:
             session.execute(
                 text("ALTER TABLE crawled_pages ADD COLUMN sitemap_lastmod VARCHAR(128)")
             )
+
+    @staticmethod
+    def _migrate_crawl_quality_v7(session: Session) -> None:
+        """Idempotently add main-content, robots/canonical, link-graph and image columns."""
+        cs_cols = {
+            str(row[1])
+            for row in session.execute(text("PRAGMA table_info(crawl_sessions)")).all()
+        }
+        if "links_summary_json" not in cs_cols:
+            session.execute(text("ALTER TABLE crawl_sessions ADD COLUMN links_summary_json TEXT"))
+
+        cp_cols = {
+            str(row[1])
+            for row in session.execute(text("PRAGMA table_info(crawled_pages)")).all()
+        }
+        additions = [
+            ("main_text", "TEXT"),
+            ("main_word_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("canonical_url_declared", "VARCHAR(2048)"),
+            ("robots_meta", "VARCHAR(256)"),
+            ("noindex", "BOOLEAN NOT NULL DEFAULT 0"),
+            ("nofollow", "BOOLEAN NOT NULL DEFAULT 0"),
+            ("inlinks_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("outlinks_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("links_json", "TEXT"),
+            ("images_json", "TEXT"),
+        ]
+        for col_name, ddl in additions:
+            if col_name not in cp_cols:
+                session.execute(text(f"ALTER TABLE crawled_pages ADD COLUMN {col_name} {ddl}"))
+
+    @staticmethod
+    def _migrate_crawl_analysis_v8(session: Session) -> None:
+        """Idempotently add brand kit / tech / keyword analysis columns and page head assets."""
+        cs_cols = {
+            str(row[1])
+            for row in session.execute(text("PRAGMA table_info(crawl_sessions)")).all()
+        }
+        for col_name in ("brand_kit_json", "tech_json", "keywords_json"):
+            if col_name not in cs_cols:
+                session.execute(text(f"ALTER TABLE crawl_sessions ADD COLUMN {col_name} TEXT"))
+        cp_cols = {
+            str(row[1])
+            for row in session.execute(text("PRAGMA table_info(crawled_pages)")).all()
+        }
+        if "head_assets_json" not in cp_cols:
+            session.execute(text("ALTER TABLE crawled_pages ADD COLUMN head_assets_json TEXT"))
 
     @contextmanager
     def session_scope(self) -> Generator[Session, None, None]:

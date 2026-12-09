@@ -6,7 +6,7 @@ from threading import RLock
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, insert, or_, select, text, update
 
 from app.core.logging import get_logger
 from app.core.website_analyzer import WebsiteAnalysisOutcome
@@ -14,12 +14,16 @@ from app.database.engine import DatabaseManager
 from app.database.models import (
     CrawledPageModel,
     CrawlSessionModel,
+    PageImageModel,
+    PageLinkModel,
     WebsiteAnalysisModel,
     WebsiteFindingModel,
 )
 from app.schemas.crawls import (
+    CrawlLinksSummary,
     CrawlPageDetail,
     CrawlPageListItem,
+    PageImageItem,
     CrawlSessionDetail,
     CrawlSiteSummary,
     CrawlTimings,
@@ -338,7 +342,14 @@ class WebsiteAnalysisStore:
             )
             if row is None:
                 return None
-            return self._crawl_row_to_detail(row)
+            detail = self._crawl_row_to_detail(row)
+            counts = session.execute(
+                select(CrawledPageModel.fetch_status, func.count())
+                .where(CrawledPageModel.crawl_id == crawl_id)
+                .group_by(CrawledPageModel.fetch_status)
+            ).all()
+            detail.status_counts = {str(s): int(c) for s, c in counts}
+            return detail
 
     def list_project_crawl_sessions(
         self,
@@ -364,6 +375,7 @@ class WebsiteAnalysisStore:
         status: str | None = None,
         limit: int = 100,
         offset: int = 0,
+        query: str | None = None,
     ) -> tuple[list[CrawlPageListItem], int] | None:
         """List paginated crawled pages scoped to project_id and crawl_id."""
         with self._lock, self._db.session_scope() as session:
@@ -382,6 +394,14 @@ class WebsiteAnalysisStore:
             ]
             if status is not None and status.strip():
                 base_filter.append(CrawledPageModel.fetch_status == status.strip())
+            if query is not None and query.strip():
+                like = f"%{query.strip()[:200]}%"
+                base_filter.append(
+                    or_(
+                        CrawledPageModel.canonical_url.ilike(like),
+                        CrawledPageModel.page_title.ilike(like),
+                    )
+                )
 
             total = int(
                 session.scalar(
@@ -412,6 +432,12 @@ class WebsiteAnalysisStore:
                     page_title=row.page_title,
                     meta_description=row.meta_description,
                     word_count=row.word_count,
+                    main_word_count=row.main_word_count or 0,
+                    inlinks_count=row.inlinks_count or 0,
+                    outlinks_count=row.outlinks_count or 0,
+                    noindex=bool(row.noindex),
+                    nofollow=bool(row.nofollow),
+                    canonical_url_declared=row.canonical_url_declared,
                     language=row.language,
                     fetched_at=row.fetched_at,
                 )
@@ -467,6 +493,30 @@ class WebsiteAnalysisStore:
                 etag=row.etag,
                 last_modified=row.last_modified,
                 sitemap_lastmod=row.sitemap_lastmod,
+                main_text=row.main_text,
+                main_word_count=row.main_word_count or 0,
+                canonical_url_declared=row.canonical_url_declared,
+                robots_meta=row.robots_meta,
+                noindex=bool(row.noindex),
+                nofollow=bool(row.nofollow),
+                inlinks_count=row.inlinks_count or 0,
+                outlinks_count=row.outlinks_count or 0,
+                images=[
+                    PageImageItem(
+                        src=img.src,
+                        alt=img.alt,
+                        width=img.width,
+                        height=img.height,
+                        in_main_content=bool(img.in_main_content),
+                        is_logo=bool(img.is_logo),
+                        source_page_type=img.source_page_type,
+                    )
+                    for img in session.scalars(
+                        select(PageImageModel)
+                        .where(PageImageModel.page_id == row.page_id)
+                        .order_by(PageImageModel.image_id.asc())
+                    ).all()
+                ],
                 fetched_at=row.fetched_at,
             )
 
@@ -582,6 +632,16 @@ class WebsiteAnalysisStore:
         etag: str | None = None,
         last_modified: str | None = None,
         sitemap_lastmod: str | None = None,
+        main_text: str | None = None,
+        main_word_count: int = 0,
+        canonical_url_declared: str | None = None,
+        robots_meta: str | None = None,
+        noindex: bool = False,
+        nofollow: bool = False,
+        links_json: str | None = None,
+        images_json: str | None = None,
+        head_assets_json: str | None = None,
+        page_type: str | None = None,
     ) -> CrawledPageModel:
         now = datetime.now(timezone.utc)
         page_id = uuid4().hex
@@ -628,6 +688,17 @@ class WebsiteAnalysisStore:
             etag=etag[:512] if etag else None,
             last_modified=last_modified[:512] if last_modified else None,
             sitemap_lastmod=sitemap_lastmod[:128] if sitemap_lastmod else None,
+            main_text=main_text,
+            main_word_count=int(main_word_count or 0),
+            canonical_url_declared=(
+                canonical_url_declared[:2048] if canonical_url_declared else None
+            ),
+            robots_meta=robots_meta[:256] if robots_meta else None,
+            noindex=bool(noindex),
+            nofollow=bool(nofollow),
+            links_json=links_json,
+            images_json=images_json,
+            head_assets_json=head_assets_json,
             fetched_at=now,
         )
 
@@ -640,7 +711,7 @@ class WebsiteAnalysisStore:
                     "page_id": row.page_id,
                     "project_id": row.project_id or "",
                     "title": row.page_title or "",
-                    "page_text": row.page_text or "",
+                    "page_text": row.main_text or row.page_text or "",
                 }
                 for row in rows
             ]
@@ -657,6 +728,71 @@ class WebsiteAnalysisStore:
                 extra={"count": len(rows), "error": str(exc)},
             )
 
+    @staticmethod
+    def _insert_link_and_image_rows(
+        session: Any,
+        rows: list[CrawledPageModel],
+        page_types: list[str | None],
+    ) -> None:
+        """Materialize page_links / page_images rows from each page's JSON payloads."""
+        link_rows: list[dict[str, Any]] = []
+        image_rows: list[dict[str, Any]] = []
+        for row, page_type in zip(rows, page_types):
+            if row.fetch_status not in ("success", "unchanged"):
+                continue
+            if row.links_json:
+                try:
+                    links = json.loads(row.links_json)
+                except ValueError:
+                    links = []
+                for link in links:
+                    to_url = str(link.get("to_url") or "")[:2048]
+                    if not to_url:
+                        continue
+                    link_rows.append(
+                        {
+                            "crawl_id": row.crawl_id,
+                            "project_id": row.project_id,
+                            "from_page_id": row.page_id,
+                            "to_url": to_url,
+                            "anchor_text": (link.get("anchor_text") or None) and str(link.get("anchor_text"))[:200],
+                            "is_internal": bool(link.get("is_internal")),
+                            "rel_nofollow": bool(link.get("rel_nofollow")),
+                            "position": str(link.get("position") or "other")[:16],
+                        }
+                    )
+            if row.images_json:
+                try:
+                    images = json.loads(row.images_json)
+                except ValueError:
+                    images = []
+                seen: set[str] = set()
+                for img in images:
+                    src = str(img.get("src") or "")[:2048]
+                    if not src or src in seen:
+                        continue
+                    seen.add(src)
+                    image_rows.append(
+                        {
+                            "crawl_id": row.crawl_id,
+                            "project_id": row.project_id,
+                            "page_id": row.page_id,
+                            "src": src,
+                            "alt": (img.get("alt") or None) and str(img.get("alt"))[:300],
+                            "width": img.get("width"),
+                            "height": img.get("height"),
+                            "in_main_content": bool(img.get("in_main_content", True)),
+                            "is_logo": bool(img.get("is_logo")),
+                            "source_page_type": page_type
+                            if page_type in {"case_studies", "products"}
+                            else None,
+                        }
+                    )
+        if link_rows:
+            session.execute(insert(PageLinkModel), link_rows)
+        if image_rows:
+            session.execute(insert(PageImageModel), image_rows)
+
     def save_crawled_pages_batch(
         self,
         crawl_id: str,
@@ -666,11 +802,13 @@ class WebsiteAnalysisStore:
     ) -> int:
         """Persist a batch of crawled pages, FTS rows, and optional session counters in one transaction."""
         models = [self._build_crawled_page_model(**item) for item in page_items]
+        page_types = [item.get("page_type") for item in page_items]
         with self._lock, self._db.session_scope() as session:
             if models:
                 session.add_all(models)
                 session.flush()
                 self._insert_fts_rows(session, models)
+                self._insert_link_and_image_rows(session, models, page_types)
             if session_updates:
                 cs_row = session.get(CrawlSessionModel, crawl_id)
                 if cs_row is not None:
@@ -678,6 +816,307 @@ class WebsiteAnalysisStore:
                         if val is not None and hasattr(cs_row, key):
                             setattr(cs_row, key, val)
         return len(models)
+
+    # ------------------------------------------------------------------
+    # Post-crawl data quality helpers
+    # ------------------------------------------------------------------
+
+    def load_main_texts(self, crawl_id: str) -> dict[str, str]:
+        """Return {page_id: main_text} for successful/unchanged pages of a crawl."""
+        with self._lock, self._db.session_scope() as session:
+            rows = session.execute(
+                select(CrawledPageModel.page_id, CrawledPageModel.main_text).where(
+                    CrawledPageModel.crawl_id == crawl_id,
+                    CrawledPageModel.fetch_status.in_(("success", "unchanged")),
+                )
+            ).all()
+            return {str(pid): (txt or "") for pid, txt in rows}
+
+    def update_main_texts(self, crawl_id: str, updates: dict[str, str]) -> int:
+        """Rewrite main_text/main_word_count for pages and refresh their FTS rows."""
+        if not updates:
+            return 0
+        with self._lock, self._db.session_scope() as session:
+            rows = session.scalars(
+                select(CrawledPageModel).where(
+                    CrawledPageModel.crawl_id == crawl_id,
+                    CrawledPageModel.page_id.in_(list(updates.keys())),
+                )
+            ).all()
+            for row in rows:
+                new_text = updates.get(row.page_id, row.main_text or "")
+                row.main_text = new_text
+                row.main_word_count = len(new_text.split()) if new_text else 0
+            session.flush()
+            if self._db.fts5_available and rows:
+                try:
+                    session.execute(
+                        text("DELETE FROM crawled_pages_fts WHERE page_id = :pid"),
+                        [{"pid": row.page_id} for row in rows],
+                    )
+                except Exception as exc:  # pragma: no cover - FTS optional
+                    logger.warning("FTS delete failed", extra={"error": str(exc)})
+                self._insert_fts_rows(session, list(rows))
+            return len(rows)
+
+    def get_crawl_link_graph_inputs(
+        self, crawl_id: str
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Return (pages, links) for link-graph analysis of one crawl."""
+        with self._lock, self._db.session_scope() as session:
+            page_rows = session.execute(
+                select(
+                    CrawledPageModel.page_id,
+                    CrawledPageModel.canonical_url,
+                    CrawledPageModel.final_url,
+                    CrawledPageModel.page_title,
+                    CrawledPageModel.fetch_status,
+                    CrawledPageModel.depth,
+                    CrawledPageModel.http_status,
+                    CrawledPageModel.error,
+                ).where(CrawledPageModel.crawl_id == crawl_id)
+            ).all()
+            link_rows = session.execute(
+                select(
+                    PageLinkModel.from_page_id,
+                    PageLinkModel.to_url,
+                    PageLinkModel.is_internal,
+                    PageLinkModel.position,
+                ).where(PageLinkModel.crawl_id == crawl_id)
+            ).all()
+        pages = [
+            {
+                "page_id": r[0],
+                "canonical_url": r[1],
+                "final_url": r[2],
+                "title": r[3],
+                "fetch_status": r[4],
+                "depth": r[5],
+                "http_status": r[6],
+                "error": r[7],
+            }
+            for r in page_rows
+        ]
+        links = [
+            {"from_page_id": r[0], "to_url": r[1], "is_internal": bool(r[2]), "position": r[3]}
+            for r in link_rows
+        ]
+        return pages, links
+
+    def save_link_graph_results(
+        self,
+        crawl_id: str,
+        *,
+        counts: dict[str, tuple[int, int]],
+        links_summary: dict[str, Any],
+    ) -> None:
+        """Persist per-page inlinks/outlinks counts and the crawl-level links summary."""
+        with self._lock, self._db.session_scope() as session:
+            for page_id, (inlinks, outlinks) in counts.items():
+                session.execute(
+                    update(CrawledPageModel)
+                    .where(
+                        CrawledPageModel.crawl_id == crawl_id,
+                        CrawledPageModel.page_id == page_id,
+                    )
+                    .values(inlinks_count=inlinks, outlinks_count=outlinks)
+                )
+            cs_row = session.get(CrawlSessionModel, crawl_id)
+            if cs_row is not None:
+                cs_row.links_summary_json = json.dumps(links_summary, separators=(",", ":"))
+
+    def get_analysis_inputs(self, crawl_id: str) -> dict[str, Any]:
+        """Rows needed by brand kit / tech / keyword analysis for one crawl."""
+        with self._lock, self._db.session_scope() as session:
+            cs_row = session.get(CrawlSessionModel, crawl_id)
+            summary = json.loads(cs_row.summary_json) if cs_row is not None and cs_row.summary_json else {}
+            rows = session.execute(
+                select(
+                    CrawledPageModel.page_id,
+                    CrawledPageModel.canonical_url,
+                    CrawledPageModel.depth,
+                    CrawledPageModel.page_title,
+                    CrawledPageModel.meta_description,
+                    CrawledPageModel.extracted_data_json,
+                    CrawledPageModel.main_text,
+                    CrawledPageModel.page_text,
+                    CrawledPageModel.head_assets_json,
+                ).where(
+                    CrawledPageModel.crawl_id == crawl_id,
+                    CrawledPageModel.fetch_status.in_(("success", "unchanged")),
+                )
+            ).all()
+            ext_rows = session.execute(
+                select(PageLinkModel.from_page_id, PageLinkModel.to_url).where(
+                    PageLinkModel.crawl_id == crawl_id,
+                    PageLinkModel.is_internal.is_(False),
+                )
+            ).all()
+            logo_rows = session.execute(
+                select(PageImageModel.src, CrawledPageModel.canonical_url, CrawledPageModel.depth)
+                .join(CrawledPageModel, CrawledPageModel.page_id == PageImageModel.page_id)
+                .where(PageImageModel.crawl_id == crawl_id, PageImageModel.is_logo.is_(True))
+            ).all()
+        keys = (
+            "page_id",
+            "canonical_url",
+            "depth",
+            "page_title",
+            "meta_description",
+            "extracted_data_json",
+            "main_text",
+            "page_text",
+            "head_assets_json",
+        )
+        external: dict[str, list[str]] = {}
+        for from_id, to_url in ext_rows:
+            bucket = external.setdefault(from_id, [])
+            if len(bucket) < 200:
+                bucket.append(to_url)
+        return {
+            "summary": summary,
+            "pages": [dict(zip(keys, r)) for r in rows],
+            "external_links": external,
+            "logo_images": [
+                {"src": r[0], "page_url": r[1], "depth": r[2]} for r in logo_rows
+            ],
+        }
+
+    def save_analysis_results(
+        self,
+        crawl_id: str,
+        *,
+        brand_kit: dict[str, Any],
+        tech: dict[str, Any],
+        keywords: dict[str, Any],
+    ) -> None:
+        with self._lock, self._db.session_scope() as session:
+            cs_row = session.get(CrawlSessionModel, crawl_id)
+            if cs_row is None:
+                raise KeyError(f"CrawlSession '{crawl_id}' was not found.")
+            cs_row.brand_kit_json = json.dumps(brand_kit, separators=(",", ":"))
+            cs_row.tech_json = json.dumps(tech, separators=(",", ":"))
+            cs_row.keywords_json = json.dumps(keywords, separators=(",", ":"))
+
+    def get_crawl_analysis(
+        self, project_id: str, crawl_id: str, kind: str
+    ) -> tuple[str, dict[str, Any] | None] | None:
+        """Return (crawl_status, analysis or None) for kind in brand_kit|tech|keywords; None if not found."""
+        column = {"brand_kit": "brand_kit_json", "tech": "tech_json", "keywords": "keywords_json"}[kind]
+        with self._lock, self._db.session_scope() as session:
+            row = session.scalar(
+                select(CrawlSessionModel).where(
+                    CrawlSessionModel.crawl_id == crawl_id,
+                    CrawlSessionModel.project_id == project_id,
+                )
+            )
+            if row is None:
+                return None
+            raw = getattr(row, column, None)
+            return row.status, (json.loads(raw) if raw else None)
+
+    def get_crawl_status_counts(self, crawl_id: str) -> dict[str, int]:
+        with self._lock, self._db.session_scope() as session:
+            rows = session.execute(
+                select(CrawledPageModel.fetch_status, func.count())
+                .where(CrawledPageModel.crawl_id == crawl_id)
+                .group_by(CrawledPageModel.fetch_status)
+            ).all()
+        return {str(status): int(count) for status, count in rows}
+
+    def export_crawl_rows(
+        self,
+        project_id: str,
+        crawl_id: str,
+        what: str,
+    ) -> list[dict[str, Any]] | None:
+        """Return flat export rows for pages/links/images of a project's crawl (None if not found)."""
+        with self._lock, self._db.session_scope() as session:
+            crawl_row = session.scalar(
+                select(CrawlSessionModel).where(
+                    CrawlSessionModel.crawl_id == crawl_id,
+                    CrawlSessionModel.project_id == project_id,
+                )
+            )
+            if crawl_row is None:
+                return None
+            pages = session.scalars(
+                select(CrawledPageModel)
+                .where(
+                    CrawledPageModel.crawl_id == crawl_id,
+                    CrawledPageModel.project_id == project_id,
+                )
+                .order_by(CrawledPageModel.depth.asc(), CrawledPageModel.fetched_at.asc())
+            ).all()
+            url_by_page = {p.page_id: p.canonical_url for p in pages}
+            if what == "pages":
+                return [
+                    {
+                        "url": p.canonical_url,
+                        "final_url": p.final_url,
+                        "title": p.page_title,
+                        "meta_description": p.meta_description,
+                        "fetch_status": p.fetch_status,
+                        "http_status": p.http_status,
+                        "depth": p.depth,
+                        "discovery_source": p.discovery_source,
+                        "word_count": p.word_count,
+                        "main_word_count": p.main_word_count or 0,
+                        "inlinks": p.inlinks_count or 0,
+                        "outlinks": p.outlinks_count or 0,
+                        "noindex": bool(p.noindex),
+                        "nofollow": bool(p.nofollow),
+                        "canonical_declared": p.canonical_url_declared,
+                        "language": p.language,
+                        "error": p.error,
+                        "fetched_at": p.fetched_at.isoformat() if p.fetched_at else None,
+                        "main_text": p.main_text,
+                    }
+                    for p in pages
+                ]
+            if what == "links":
+                rows = session.scalars(
+                    select(PageLinkModel)
+                    .where(
+                        PageLinkModel.crawl_id == crawl_id,
+                        PageLinkModel.project_id == project_id,
+                    )
+                    .order_by(PageLinkModel.link_id.asc())
+                ).all()
+                return [
+                    {
+                        "from_url": url_by_page.get(r.from_page_id),
+                        "to_url": r.to_url,
+                        "anchor_text": r.anchor_text,
+                        "is_internal": bool(r.is_internal),
+                        "rel_nofollow": bool(r.rel_nofollow),
+                        "position": r.position,
+                    }
+                    for r in rows
+                ]
+            if what == "images":
+                rows = session.scalars(
+                    select(PageImageModel)
+                    .where(
+                        PageImageModel.crawl_id == crawl_id,
+                        PageImageModel.project_id == project_id,
+                    )
+                    .order_by(PageImageModel.image_id.asc())
+                ).all()
+                return [
+                    {
+                        "page_url": url_by_page.get(r.page_id),
+                        "src": r.src,
+                        "alt": r.alt,
+                        "width": r.width,
+                        "height": r.height,
+                        "in_main_content": bool(r.in_main_content),
+                        "is_logo": bool(r.is_logo),
+                        "source_page_type": r.source_page_type,
+                    }
+                    for r in rows
+                ]
+            return []
 
     def get_latest_completed_crawl_pages(
         self,
@@ -850,6 +1289,11 @@ class WebsiteAnalysisStore:
             if getattr(row, "timings_json", None)
             else None
         )
+        links_obj = (
+            CrawlLinksSummary.model_validate(json.loads(row.links_summary_json))
+            if getattr(row, "links_summary_json", None)
+            else None
+        )
         return CrawlSessionDetail(
             crawl_id=row.crawl_id,
             project_id=row.project_id or "",
@@ -870,6 +1314,7 @@ class WebsiteAnalysisStore:
             total_bytes_fetched=row.total_bytes_fetched,
             summary=summary_obj,
             timings=timings_obj,
+            links_summary=links_obj,
             error=row.error,
             started_at=row.started_at,
             completed_at=row.completed_at,

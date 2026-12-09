@@ -1,10 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
   ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Image as ImageIcon,
+  Link2,
+  Search,
   ExternalLink,
   FileText,
   Globe,
@@ -21,6 +27,7 @@ import {
 } from "lucide-react";
 import {
   cancelProjectCrawl,
+  crawlExportUrl,
   getCrawlPageDetail,
   getProjectCrawl,
   listCrawlPages,
@@ -33,6 +40,7 @@ import {
   type CrawlSessionDetail,
 } from "@/lib/crawls";
 import { getProject, updateProject, type ProjectRecord } from "@/lib/projects";
+import { CrawlAnalysisPanel } from "@/components/CrawlAnalysisPanel";
 
 function isActiveCrawlStatus(status: string): boolean {
   return status === "queued" || status === "running";
@@ -61,9 +69,23 @@ function computeLivePagesPerMinute(crawl: CrawlSessionDetail): number {
   return (processed / elapsedSec) * 60;
 }
 
+const PLATFORM_LABELS: Record<string, string> = {
+  x_twitter: "X / Twitter",
+  twitter: "X / Twitter",
+  x: "X / Twitter",
+  linkedin: "LinkedIn",
+  youtube: "YouTube",
+  facebook: "Facebook",
+  instagram: "Instagram",
+  github: "GitHub",
+  tiktok: "TikTok",
+  pinterest: "Pinterest",
+  threads: "Threads",
+  whatsapp: "WhatsApp",
+};
+
 function formatPlatformName(platform: string): string {
-  if (platform === "x_twitter") return "X / Twitter";
-  return platform;
+  return PLATFORM_LABELS[platform.toLowerCase()] ?? platform;
 }
 
 function formatDateTime(iso: string | null): string {
@@ -100,6 +122,8 @@ function statusPillClasses(status: string): string {
   }
 }
 
+const PAGE_SIZE = 100;
+
 export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
   const [project, setProject] = useState<ProjectRecord | null>(null);
   const [crawls, setCrawls] = useState<CrawlSessionDetail[]>([]);
@@ -107,6 +131,11 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
   const [pages, setPages] = useState<CrawlPageListItem[]>([]);
   const [totalPages, setTotalPages] = useState(0);
   const [pageStatusFilter, setPageStatusFilter] = useState<"all" | CrawlPageStatus>("all");
+  const [pageOffset, setPageOffset] = useState(0);
+  const [pageSearchInput, setPageSearchInput] = useState("");
+  const [pageSearch, setPageSearch] = useState("");
+  const [showFullText, setShowFullText] = useState(false);
+  const pageDetailRef = useRef<HTMLElement | null>(null);
 
   const [maxPages, setMaxPages] = useState(25);
   const [maxDepth, setMaxDepth] = useState(3);
@@ -123,15 +152,21 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
   const [isLoadingPageDetail, setIsLoadingPageDetail] = useState(false);
 
   const loadPagesForCrawl = useCallback(
-    async (crawlId: string, filter: "all" | CrawlPageStatus) => {
+    async (
+      crawlId: string,
+      filter: "all" | CrawlPageStatus,
+      offset = 0,
+      query = ""
+    ) => {
       setIsLoadingPages(true);
       try {
         const res = await listCrawlPages(
           projectId,
           crawlId,
           filter === "all" ? undefined : filter,
-          500,
-          0
+          PAGE_SIZE,
+          offset,
+          query
         );
         setPages(res.pages);
         setTotalPages(res.total);
@@ -187,8 +222,24 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
       setTotalPages(0);
       return;
     }
-    void loadPagesForCrawl(selectedCrawl.crawl_id, pageStatusFilter);
-  }, [selectedCrawl?.crawl_id, pageStatusFilter, loadPagesForCrawl]);
+    void loadPagesForCrawl(
+      selectedCrawl.crawl_id,
+      pageStatusFilter,
+      pageOffset,
+      pageSearch
+    );
+  }, [selectedCrawl?.crawl_id, pageStatusFilter, pageOffset, pageSearch, loadPagesForCrawl]);
+
+  // Back to the first page whenever the crawl, filter or search changes
+  useEffect(() => {
+    setPageOffset(0);
+  }, [selectedCrawl?.crawl_id, pageStatusFilter, pageSearch]);
+
+  // Debounce the URL/title search box
+  useEffect(() => {
+    const timer = setTimeout(() => setPageSearch(pageSearchInput.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [pageSearchInput]);
 
   // Poll every 2 seconds while selected crawl is running or queued
   useEffect(() => {
@@ -206,7 +257,12 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
               item.crawl_id === latest.crawl_id ? latest : item
             )
           );
-          await loadPagesForCrawl(latest.crawl_id, pageStatusFilter);
+          await loadPagesForCrawl(
+            latest.crawl_id,
+            pageStatusFilter,
+            pageOffset,
+            pageSearch
+          );
         } catch {
           // Keep polling quietly on transient errors
         }
@@ -219,6 +275,8 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
     selectedCrawl?.crawl_id,
     selectedCrawl?.status,
     pageStatusFilter,
+    pageOffset,
+    pageSearch,
     loadPagesForCrawl,
   ]);
 
@@ -271,6 +329,10 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
     try {
       const detail = await getCrawlPageDetail(projectId, pageId);
       setSelectedPageDetail(detail);
+      setShowFullText(false);
+      requestAnimationFrame(() => {
+        pageDetailRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+      });
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : "Failed to load page detail."
@@ -569,6 +631,20 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
                     {selectedCrawl.pages_skipped}
                   </div>
                 </div>
+                <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    Duplicates
+                  </div>
+                  <div
+                    className="mt-1 text-[16px] font-semibold text-[var(--text-primary)]"
+                    title="Same content as another page / page declares a different canonical URL (not counted toward max pages)"
+                  >
+                    {selectedCrawl.status_counts?.duplicate ?? 0}
+                    <span className="ml-1 text-[11px] font-normal text-[var(--text-secondary)]">
+                      + {selectedCrawl.status_counts?.canonical_duplicate ?? 0} canonical
+                    </span>
+                  </div>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -623,12 +699,21 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
 
               {!isActiveCrawlStatus(selectedCrawl.status) && selectedCrawl.timings && (
                 <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
-                  <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-                    Timings breakdown
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                      Timings breakdown
+                    </div>
+                    <span
+                      className="cursor-help text-[11px] text-[var(--text-muted)] underline decoration-dotted"
+                      title={`Fetch, parse and wait are worker-seconds: time summed across ${selectedCrawl.timings.workers ?? 1} parallel workers. They can add up to more than the total (wall-clock) time.`}
+                    >
+                      Fetch / parse / wait = worker-seconds (summed across{" "}
+                      {selectedCrawl.timings.workers ?? 1} workers)
+                    </span>
                   </div>
                   <div className="mt-2 grid grid-cols-2 gap-2 text-[12px] sm:grid-cols-3 lg:grid-cols-6">
                     <div>
-                      <span className="text-[var(--text-secondary)]">Total: </span>
+                      <span className="text-[var(--text-secondary)]">Total (wall-clock): </span>
                       <span className="font-medium text-[var(--text-primary)]">
                         {selectedCrawl.timings.total_seconds.toFixed(1)}s
                       </span>
@@ -640,19 +725,19 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
                       </span>
                     </div>
                     <div>
-                      <span className="text-[var(--text-secondary)]">Fetch: </span>
+                      <span className="text-[var(--text-secondary)]">Fetch (worker-s): </span>
                       <span className="font-medium text-[var(--text-primary)]">
                         {selectedCrawl.timings.fetch_seconds.toFixed(1)}s
                       </span>
                     </div>
                     <div>
-                      <span className="text-[var(--text-secondary)]">Parse: </span>
+                      <span className="text-[var(--text-secondary)]">Parse (worker-s): </span>
                       <span className="font-medium text-[var(--text-primary)]">
                         {selectedCrawl.timings.parse_seconds.toFixed(1)}s
                       </span>
                     </div>
                     <div>
-                      <span className="text-[var(--text-secondary)]">Wait: </span>
+                      <span className="text-[var(--text-secondary)]">Wait (worker-s): </span>
                       <span className="font-medium text-[var(--text-primary)]">
                         {selectedCrawl.timings.wait_seconds.toFixed(1)}s
                       </span>
@@ -664,6 +749,12 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
                       </span>
                     </div>
                   </div>
+                  {(selectedCrawl.timings.post_process_seconds ?? 0) > 0 && (
+                    <p className="mt-1.5 text-[11.5px] text-[var(--text-secondary)]">
+                      Post-crawl analysis (links, broken-link checks, boilerplate):{" "}
+                      {(selectedCrawl.timings.post_process_seconds ?? 0).toFixed(1)}s (wall-clock)
+                    </p>
+                  )}
                   {selectedCrawl.timings.throttle_events > 0 && (
                     <p className="mt-1.5 text-[11.5px] text-[#F59E0B]">
                       Throttles: {selectedCrawl.timings.throttle_events} (HTTP 429:{" "}
@@ -749,15 +840,24 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
                 Logo
               </div>
               {summary.logo_url ? (
-                <a
-                  href={summary.logo_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-2 inline-flex items-center gap-1 break-all text-[12px] text-[var(--accent-bright)] hover:underline"
-                >
-                  {summary.logo_url}
-                  <ExternalLink className="h-3 w-3 shrink-0" />
-                </a>
+                <div className="mt-2 space-y-2">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={summary.logo_url}
+                    alt="Detected site logo"
+                    referrerPolicy="no-referrer"
+                    className="h-12 max-w-full rounded-[6px] bg-white/5 object-contain"
+                  />
+                  <a
+                    href={summary.logo_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 break-all text-[12px] text-[var(--accent-bright)] hover:underline"
+                  >
+                    {summary.logo_url}
+                    <ExternalLink className="h-3 w-3 shrink-0" />
+                  </a>
+                </div>
               ) : (
                 <p className="mt-2 text-[12px] text-[var(--text-muted)]">
                   No logo detected
@@ -884,6 +984,107 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
         </section>
       )}
 
+      {/* Brand kit / Tech / Keywords */}
+      {selectedCrawl && (
+        <CrawlAnalysisPanel
+          key={selectedCrawl.crawl_id}
+          projectId={projectId}
+          crawlId={selectedCrawl.crawl_id}
+          crawlStatus={selectedCrawl.status}
+        />
+      )}
+
+      {/* Links: broken, orphan and top linked pages */}
+      {selectedCrawl?.links_summary && (
+        <section
+          aria-label="Links"
+          className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-[var(--card-shadow)]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Link2 className="h-4 w-4 text-[var(--accent-bright)]" />
+              <h3 className="text-[15px] font-semibold text-[var(--text-primary)]">Links</h3>
+            </div>
+            <div className="flex flex-wrap gap-3 text-[12px] text-[var(--text-secondary)]">
+              <span>Internal links: {selectedCrawl.links_summary.internal_links_total}</span>
+              <span>External links: {selectedCrawl.links_summary.external_links_total}</span>
+              <span>Uncrawled targets checked: {selectedCrawl.links_summary.targets_checked}</span>
+            </div>
+          </div>
+          {selectedCrawl.links_summary.coverage_note && (
+            <p className="mt-1 text-[11.5px] text-[var(--text-muted)]">
+              {selectedCrawl.links_summary.coverage_note}
+            </p>
+          )}
+          <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
+              <div className="text-[11px] font-semibold uppercase text-[var(--text-secondary)]">
+                Broken links ({selectedCrawl.links_summary.broken_links_count})
+              </div>
+              {selectedCrawl.links_summary.broken_links.length === 0 ? (
+                <p className="mt-1.5 text-[12px] text-[var(--text-muted)]">No broken internal links found.</p>
+              ) : (
+                <ul className="mt-1.5 max-h-64 space-y-2 overflow-auto text-[12px]">
+                  {selectedCrawl.links_summary.broken_links.map((b) => (
+                    <li key={b.url}>
+                      <div className="flex items-start gap-2">
+                        <span className="shrink-0 rounded-full border border-[#EF4444]/40 bg-[#EF4444]/10 px-1.5 text-[10.5px] font-medium text-[#EF4444]">
+                          {b.http_status ?? (b.error || "error")}
+                        </span>
+                        <span className="break-all text-[var(--text-primary)]">{b.url}</span>
+                      </div>
+                      {b.source_pages.length > 0 && (
+                        <div className="ml-1 mt-0.5 break-all text-[11px] text-[var(--text-secondary)]">
+                          Linked from: {b.source_pages.join(", ")}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
+              <div className="text-[11px] font-semibold uppercase text-[var(--text-secondary)]">
+                Orphan pages ({selectedCrawl.links_summary.orphan_pages_count})
+              </div>
+              {selectedCrawl.links_summary.orphan_pages.length === 0 ? (
+                <p className="mt-1.5 text-[12px] text-[var(--text-muted)]">No orphan pages found.</p>
+              ) : (
+                <ul className="mt-1.5 max-h-64 space-y-1 overflow-auto text-[12px]">
+                  {selectedCrawl.links_summary.orphan_pages.map((u) => (
+                    <li key={u} className="break-all text-[var(--text-primary)]">{u}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
+              <div className="text-[11px] font-semibold uppercase text-[var(--text-secondary)]">
+                Most linked pages (content links)
+              </div>
+              <ul className="mt-1.5 space-y-1 text-[12px]">
+                {selectedCrawl.links_summary.top_linked_pages.map((p) => (
+                  <li key={p.url} className="flex items-start justify-between gap-3">
+                    <span className="break-all text-[var(--text-primary)]">{p.title || p.url}</span>
+                    <span className="shrink-0 text-[var(--text-secondary)]">{p.inlinks}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
+              <div className="text-[11px] font-semibold uppercase text-[var(--text-secondary)]">
+                Pages with no internal content links (
+                {selectedCrawl.links_summary.pages_without_internal_links.length})
+              </div>
+              <ul className="mt-1.5 max-h-48 space-y-1 overflow-auto text-[12px]">
+                {selectedCrawl.links_summary.pages_without_internal_links.map((u) => (
+                  <li key={u} className="break-all text-[var(--text-primary)]">{u}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Crawled Pages Table */}
       {selectedCrawl && (
         <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-[var(--card-shadow)]">
@@ -892,8 +1093,38 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
               Crawled pages ({totalPages})
             </h3>
 
+            <div className="flex flex-wrap items-center gap-2 text-[12px]">
+              <label className="flex items-center gap-1.5 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2 py-1">
+                <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <input
+                  type="search"
+                  aria-label="Search pages by URL or title"
+                  placeholder="Search URL or title"
+                  value={pageSearchInput}
+                  onChange={(e) => setPageSearchInput(e.target.value)}
+                  className="w-44 bg-transparent text-[12px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+                />
+              </label>
+              {(["pages", "links", "images"] as const).map((what) => (
+                <span key={what} className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
+                  <Download className="h-3.5 w-3.5" />
+                  <span className="capitalize">{what}:</span>
+                  {(["csv", "json"] as const).map((fmt) => (
+                    <a
+                      key={fmt}
+                      href={crawlExportUrl(projectId, selectedCrawl.crawl_id, fmt, what)}
+                      download
+                      className="rounded-[6px] border border-[var(--border-subtle)] px-1.5 py-0.5 uppercase text-[var(--accent-bright)] hover:bg-[var(--bg-surface-hover)]"
+                    >
+                      {fmt}
+                    </a>
+                  ))}
+                </span>
+              ))}
+            </div>
+
             <div className="inline-flex flex-wrap rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-0.5 text-[12px]">
-              {(["all", "success", "unchanged", "failed", "skipped", "duplicate"] as const).map(
+              {(["all", "success", "unchanged", "failed", "skipped", "duplicate", "canonical_duplicate"] as const).map(
                 (tab) => (
                   <button
                     key={tab}
@@ -905,7 +1136,7 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
                         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     }`}
                   >
-                    {tab}
+                    {tab === "canonical_duplicate" ? "canonical dup" : tab}
                   </button>
                 )
               )}
@@ -931,7 +1162,9 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
                     <th className="py-2 pr-3 font-medium">URL</th>
                     <th className="py-2 pr-3 font-medium">Depth</th>
                     <th className="py-2 pr-3 font-medium">Source</th>
-                    <th className="py-2 font-medium text-right">Words</th>
+                    <th className="py-2 pr-3 font-medium text-right">Inlinks</th>
+                    <th className="py-2 pr-3 font-medium text-right">Words</th>
+                    <th className="py-2 font-medium text-right">Main words</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -945,8 +1178,13 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
                         <span
                           className={`inline-block rounded-full border px-2 py-0.5 text-[10.5px] font-medium capitalize ${statusPillClasses(page.fetch_status)}`}
                         >
-                          {page.fetch_status}
+                          {page.fetch_status === "canonical_duplicate" ? "canonical dup" : page.fetch_status}
                         </span>
+                        {page.noindex && (
+                          <span className="ml-1 inline-block rounded-full border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#F59E0B]">
+                            noindex
+                          </span>
+                        )}
                       </td>
                       <td className="max-w-[220px] truncate py-2.5 pr-3 font-medium text-[var(--text-primary)]">
                         {page.page_title || page.error || "Untitled"}
@@ -960,13 +1198,49 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
                       <td className="py-2.5 pr-3 capitalize text-[var(--text-secondary)]">
                         {page.discovery_source}
                       </td>
-                      <td className="py-2.5 text-right text-[var(--text-secondary)]">
+                      <td className="py-2.5 pr-3 text-right text-[var(--text-secondary)]">
+                        {page.inlinks_count ?? 0}
+                      </td>
+                      <td className="py-2.5 pr-3 text-right text-[var(--text-secondary)]">
                         {page.word_count}
+                      </td>
+                      <td className="py-2.5 text-right text-[var(--text-secondary)]">
+                        {page.main_word_count ?? 0}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {totalPages > PAGE_SIZE && (
+            <div className="mt-3 flex items-center justify-between gap-3 text-[12px] text-[var(--text-secondary)]">
+              <span>
+                Page {Math.floor(pageOffset / PAGE_SIZE) + 1} of{" "}
+                {Math.max(1, Math.ceil(totalPages / PAGE_SIZE))} · showing {pageOffset + 1}–
+                {Math.min(pageOffset + PAGE_SIZE, totalPages)} of {totalPages}
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  aria-label="Previous page"
+                  disabled={pageOffset === 0 || isLoadingPages}
+                  onClick={() => setPageOffset((o) => Math.max(0, o - PAGE_SIZE))}
+                  className="inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-subtle)] px-2 py-1 disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" /> Prev
+                </button>
+                <button
+                  type="button"
+                  aria-label="Next page"
+                  disabled={pageOffset + PAGE_SIZE >= totalPages || isLoadingPages}
+                  onClick={() => setPageOffset((o) => o + PAGE_SIZE)}
+                  className="inline-flex items-center gap-1 rounded-[8px] border border-[var(--border-subtle)] px-2 py-1 disabled:opacity-40"
+                >
+                  Next <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           )}
         </section>
@@ -975,6 +1249,7 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
       {/* Page Detail Panel */}
       {(selectedPageDetail || isLoadingPageDetail) && (
         <section
+          ref={pageDetailRef}
           aria-label="Page detail"
           className="rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-5 shadow-[var(--card-shadow)]"
         >
@@ -1011,7 +1286,27 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
                 <span>HTTP: {selectedPageDetail.http_status ?? "—"}</span>
                 <span>Language: {selectedPageDetail.language ?? "—"}</span>
                 <span>Words: {selectedPageDetail.word_count}</span>
+                <span>Main words: {selectedPageDetail.main_word_count ?? 0}</span>
                 <span>Source: {selectedPageDetail.discovery_source}</span>
+                <span>Inlinks: {selectedPageDetail.inlinks_count ?? 0}</span>
+                <span>Outlinks: {selectedPageDetail.outlinks_count ?? 0}</span>
+              </div>
+
+              <div className="flex flex-wrap gap-3 text-[12px] text-[var(--text-secondary)]">
+                <span className="break-all">
+                  Declared canonical: {selectedPageDetail.canonical_url_declared || "—"}
+                </span>
+                <span>Robots: {selectedPageDetail.robots_meta || "—"}</span>
+                {selectedPageDetail.noindex && (
+                  <span className="rounded-full border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-1.5 text-[10.5px] font-medium text-[#F59E0B]">
+                    noindex
+                  </span>
+                )}
+                {selectedPageDetail.nofollow && (
+                  <span className="rounded-full border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-1.5 text-[10.5px] font-medium text-[#F59E0B]">
+                    nofollow
+                  </span>
+                )}
               </div>
 
               {selectedPageDetail.error && (
@@ -1139,14 +1434,74 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
                 </div>
               )}
 
-              {/* Full cleaned text */}
+              {/* Images */}
+              {(selectedPageDetail.images ?? []).length > 0 && (
+                <div>
+                  <h4 className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                    <ImageIcon className="h-4 w-4 text-[var(--accent-bright)]" />
+                    Images ({(selectedPageDetail.images ?? []).length})
+                  </h4>
+                  <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                    {(selectedPageDetail.images ?? []).map((img) => (
+                      <figure
+                        key={img.src}
+                        className="overflow-hidden rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)]"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={img.src}
+                          alt={img.alt ?? ""}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="h-24 w-full object-contain bg-white/5"
+                        />
+                        <figcaption className="p-1.5 text-[10.5px] text-[var(--text-secondary)]">
+                          {img.is_logo && <span className="mr-1 font-medium text-[var(--accent-bright)]">Logo</span>}
+                          {img.alt || "(no alt text)"}
+                        </figcaption>
+                      </figure>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Main content vs full text */}
               <div>
-                <h4 className="font-semibold text-[var(--text-primary)]">
-                  Full extracted text
-                </h4>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-semibold text-[var(--text-primary)]">
+                    {showFullText ? "Full extracted text" : "Main content"}
+                  </h4>
+                  <div
+                    role="group"
+                    aria-label="Text view"
+                    className="inline-flex rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-0.5 text-[12px]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setShowFullText(false)}
+                      className={`rounded-[8px] px-2.5 py-1 font-medium ${!showFullText ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs" : "text-[var(--text-secondary)]"}`}
+                    >
+                      Main content
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowFullText(true)}
+                      className={`rounded-[8px] px-2.5 py-1 font-medium ${showFullText ? "bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs" : "text-[var(--text-secondary)]"}`}
+                    >
+                      Full text
+                    </button>
+                  </div>
+                </div>
                 <pre className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3 text-[12px] text-[var(--text-primary)]">
-                  {selectedPageDetail.page_text || "(No extracted text)"}
+                  {showFullText || !selectedPageDetail.main_text
+                    ? selectedPageDetail.page_text || "(No extracted text)"
+                    : selectedPageDetail.main_text}
                 </pre>
+                {!showFullText && !selectedPageDetail.main_text && (
+                  <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                    Main content is not available for this page (older crawl or no content found), so the full text is shown.
+                  </p>
+                )}
               </div>
             </div>
           ) : null}

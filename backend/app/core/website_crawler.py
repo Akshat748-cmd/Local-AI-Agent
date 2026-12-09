@@ -18,6 +18,13 @@ from urllib.robotparser import RobotFileParser
 
 from lxml import etree
 
+from app.core.crawl_analysis import run_crawl_analysis
+from app.core.crawl_enrichment import (
+    CHROME_POSITIONS,
+    extract_page_enrichment,
+    find_boilerplate_lines,
+    strip_boilerplate,
+)
 from app.core.logging import get_logger
 from app.core.project_store import ProjectStore
 from app.core.url_scope import (
@@ -82,6 +89,9 @@ PARSE_THREAD_POOL_WORKERS = 4
 AIMD_RECOVERY_SUCCESS_STREAK = 20
 TIMEOUT_WINDOW_SIZE = 10
 TIMEOUT_WINDOW_THRESHOLD = 3
+MAX_BROKEN_LINK_CHECKS = 150
+MAX_ORPHANS_LISTED = 100
+MAX_SOURCE_PAGES_PER_BROKEN_LINK = 5
 
 _ROBOTS_CONTENT_TYPES = frozenset(
     {"text/plain", "text/html", "application/octet-stream", ""}
@@ -277,13 +287,32 @@ def classify_important_page(url: str, link_text: str = "") -> str | None:
     path_hyphen = path_clean.replace("/", " ")
     text_low = link_text.lower()
 
+    # The first path segment decides first (/portfolio/x -> case_studies, never "about").
+    first_seg = segments[0]
+    first_tokens = {tok for tok in _TOKEN_SPLIT_RE.split(first_seg) if tok}
+    for page_type, keywords in _IMPORTANT_PAGE_RULES:
+        for kw in keywords:
+            if kw == first_seg or ("-" not in kw and "_" not in kw and kw in first_tokens):
+                if len(segments) > 1 and page_type == "services" and not core_match:
+                    return None
+                return page_type
+
+    # Then the whole path; link text is only a last resort for core URLs.
     for page_type, keywords in _IMPORTANT_PAGE_RULES:
         for kw in keywords:
             if "-" in kw or "_" in kw:
-                if kw in path_hyphen or (core_match and kw.replace("-", " ") in text_low):
+                if kw in path_hyphen:
                     return page_type
-            elif kw in path_token_set or (core_match and kw in text_token_set):
+            elif kw in path_token_set:
                 return page_type
+    if core_match:
+        for page_type, keywords in _IMPORTANT_PAGE_RULES:
+            for kw in keywords:
+                if "-" in kw or "_" in kw:
+                    if kw.replace("-", " ") in text_low:
+                        return page_type
+                elif kw in text_token_set:
+                    return page_type
     return None
 
 
@@ -313,9 +342,63 @@ def _compute_queue_priority(
     return 3, 0
 
 
+def _loose_url_key(url: str) -> str:
+    """Comparison key ignoring scheme, leading www., letter case of host and trailing slash."""
+    parsed = urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    path = parsed.path or "/"
+    if len(path) > 1:
+        path = path.rstrip("/")
+    query = f"?{parsed.query}" if parsed.query else ""
+    return f"{host}{path}{query}"
+
+
+def _canonical_duplicate_target(
+    page_url: str,
+    final_url: str | None,
+    declared: str | None,
+    scope_policy: DomainScopePolicy,
+) -> str | None:
+    """Return the in-scope canonical URL when a page declares a DIFFERENT canonical page."""
+    if not declared:
+        return None
+    try:
+        parts = canonicalize_url_parts(declared)
+    except UrlScopeError:
+        return None
+    if not scope_policy.is_hostname_in_scope(parts.hostname):
+        return None
+    target_key = _loose_url_key(parts.canonical_url)
+    if target_key == _loose_url_key(page_url):
+        return None
+    if final_url and target_key == _loose_url_key(final_url):
+        return None
+    if _is_non_html_url(parts.canonical_url):
+        return None
+    return parts.canonical_url
+
+
 def _compute_content_hash(page_text: str) -> str:
     normalized = " ".join(page_text.split()).lower()
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _enrichment_fields(parsed: dict[str, Any], page_type: str | None) -> dict[str, Any]:
+    """Subset of parsed-page data persisted as data-quality columns."""
+    return {
+        "main_text": parsed.get("main_text"),
+        "main_word_count": parsed.get("main_word_count", 0),
+        "canonical_url_declared": parsed.get("canonical_declared"),
+        "robots_meta": parsed.get("robots_meta"),
+        "noindex": bool(parsed.get("noindex")),
+        "nofollow": bool(parsed.get("nofollow")),
+        "links_json": parsed.get("links_json"),
+        "images_json": parsed.get("images_json"),
+        "head_assets_json": parsed.get("head_assets_json"),
+        "page_type": page_type,
+    }
 
 
 def _parse_sitemap_entries(xml_bytes: bytes) -> tuple[str, list[tuple[str, str | None]]]:
@@ -365,6 +448,7 @@ def _parse_and_prepare_page(
     requested_url: str,
     final_url: str,
     http_status: int,
+    x_robots_tag: str | None = None,
 ) -> dict[str, Any]:
     """CPU-bound HTML parsing, SEO metric calculation, hashing, and JSON serialization."""
     fetched_result, page_text, language, chrome_links = extract_html_crawl_bundle(
@@ -384,7 +468,19 @@ def _parse_and_prepare_page(
     seo_json = json.dumps(
         seo_metrics.model_dump(mode="json"), separators=(",", ":")
     )
+    enrichment = extract_page_enrichment(
+        raw_body, final_url=final_url, x_robots_tag=x_robots_tag
+    )
     return {
+        "main_text": enrichment.main_text,
+        "main_word_count": enrichment.main_word_count,
+        "canonical_declared": enrichment.canonical_declared,
+        "robots_meta": enrichment.robots_meta,
+        "noindex": enrichment.noindex,
+        "nofollow": enrichment.nofollow,
+        "links_json": json.dumps(enrichment.links, separators=(",", ":")),
+        "images_json": json.dumps(enrichment.images, separators=(",", ":")),
+        "head_assets_json": json.dumps(enrichment.head_assets, separators=(",", ":")),
         "fetched_result": fetched_result,
         "page_text": page_text,
         "language": language,
@@ -883,6 +979,7 @@ class WebsiteCrawler:
         summary_acc = _SummaryAccumulator()
 
         wait_acc = [0.0]
+        post_process_acc = [0.0]
         fetch_seconds = 0.0
         parse_seconds = 0.0
         db_write_seconds = 0.0
@@ -913,6 +1010,8 @@ class WebsiteCrawler:
                 throttle_events=aimd.throttle_events,
                 http_429_count=aimd.http_429_count,
                 http_503_count=aimd.http_503_count,
+                workers=max_concurrency,
+                post_process_seconds=round(post_process_acc[0], 3),
             ).model_dump(mode="json")
 
         def _session_snapshot() -> dict[str, Any]:
@@ -1107,7 +1206,12 @@ class WebsiteCrawler:
                     *,
                     fetched_result: WebFetchResult,
                     chrome_links: list[Any],
+                    follow_links: bool = True,
                 ) -> None:
+                    if not follow_links:
+                        if item.depth == 0:
+                            _enqueue_sitemaps_now()
+                        return
                     if item.depth == 0:
                         for link in chrome_links:
                             _enqueue(
@@ -1185,6 +1289,18 @@ class WebsiteCrawler:
                             "etag": etag_override or prev_row.etag,
                             "last_modified": last_mod_override or prev_row.last_modified,
                             "sitemap_lastmod": curr_lastmod or prev_row.sitemap_lastmod,
+                            "main_text": getattr(prev_row, "main_text", None),
+                            "main_word_count": getattr(prev_row, "main_word_count", 0) or 0,
+                            "canonical_url_declared": getattr(
+                                prev_row, "canonical_url_declared", None
+                            ),
+                            "robots_meta": getattr(prev_row, "robots_meta", None),
+                            "noindex": bool(getattr(prev_row, "noindex", False)),
+                            "nofollow": bool(getattr(prev_row, "nofollow", False)),
+                            "links_json": getattr(prev_row, "links_json", None),
+                            "images_json": getattr(prev_row, "images_json", None),
+                            "head_assets_json": getattr(prev_row, "head_assets_json", None),
+                            "page_type": classify_important_page(item.url, item.link_text),
                         }
                     )
 
@@ -1343,6 +1459,7 @@ class WebsiteCrawler:
                                         requested_url=seed_raw.requested_url,
                                         final_url=seed_raw.final_url,
                                         http_status=seed_raw.http_status,
+                                        x_robots_tag=seed_raw.x_robots_tag,
                                     ),
                                 )
                                 parse_seconds += max(0.0, self._time() - t_p)
@@ -1385,12 +1502,14 @@ class WebsiteCrawler:
                                         "etag": seed_raw.etag,
                                         "last_modified": seed_raw.last_modified,
                                         "sitemap_lastmod": curr_seed_lm,
+                                        **_enrichment_fields(parsed_seed, page_type),
                                     }
                                 )
                                 _enqueue_discovered_links(
                                     seed_item,
                                     fetched_result=fetched_res,
                                     chrome_links=parsed_seed["chrome_links"],
+                                    follow_links=is_own_site or not parsed_seed["nofollow"],
                                 )
 
                 self._website_store.update_crawl_session(
@@ -1640,11 +1759,12 @@ class WebsiteCrawler:
                                 t_p = self._time()
                                 parsed = await loop.run_in_executor(
                                     executor,
-                                    lambda b=raw.body_bytes, ru=raw.requested_url, fu=raw.final_url, hs=raw.http_status: _parse_and_prepare_page(
+                                    lambda b=raw.body_bytes, ru=raw.requested_url, fu=raw.final_url, hs=raw.http_status, xr=raw.x_robots_tag: _parse_and_prepare_page(
                                         b,
                                         requested_url=ru,
                                         final_url=fu,
                                         http_status=hs,
+                                        x_robots_tag=xr,
                                     ),
                                 )
                                 parse_dur = max(0.0, self._time() - t_p)
@@ -1659,6 +1779,49 @@ class WebsiteCrawler:
                                     page_text_val: str = parsed["page_text"]
                                     word_count_val: int = parsed["word_count"]
                                     content_hash_val: str = parsed["content_hash"]
+
+                                    canonical_target = _canonical_duplicate_target(
+                                        item.url,
+                                        fetched_result.final_url,
+                                        parsed.get("canonical_declared"),
+                                        scope_policy,
+                                    )
+                                    if canonical_target is not None:
+                                        write_queue.put_nowait(
+                                            {
+                                                "crawl_id": crawl_id,
+                                                "project_id": project_id,
+                                                "requested_url": item.url,
+                                                "canonical_url": item.url,
+                                                "final_url": fetched_result.final_url,
+                                                "depth": item.depth,
+                                                "discovery_source": item.discovery_source,
+                                                "http_status": fetched_result.http_status,
+                                                "fetch_status": "canonical_duplicate",
+                                                "error": f"canonical: {canonical_target}"[:1000],
+                                                "page_title": fetched_result.page_title,
+                                                "meta_description": fetched_result.meta_description,
+                                                "word_count": word_count_val,
+                                                "language": parsed["language"],
+                                                "content_hash": content_hash_val,
+                                                "etag": raw.etag,
+                                                "last_modified": raw.last_modified,
+                                                "sitemap_lastmod": curr_lm,
+                                                "canonical_url_declared": canonical_target,
+                                                "robots_meta": parsed.get("robots_meta"),
+                                                "noindex": bool(parsed.get("noindex")),
+                                                "nofollow": bool(parsed.get("nofollow")),
+                                            }
+                                        )
+                                        _enqueue(
+                                            canonical_target,
+                                            depth=item.depth,
+                                            source="link",
+                                            link_text=item.link_text,
+                                        )
+                                        inflight_fetches -= 1
+                                        cond.notify_all()
+                                        continue
 
                                     if content_hash_val in seen_hashes:
                                         write_queue.put_nowait(
@@ -1684,6 +1847,7 @@ class WebsiteCrawler:
                                                 "etag": raw.etag,
                                                 "last_modified": raw.last_modified,
                                                 "sitemap_lastmod": curr_lm,
+                                                **_enrichment_fields(parsed, None),
                                             }
                                         )
                                         inflight_fetches -= 1
@@ -1729,12 +1893,14 @@ class WebsiteCrawler:
                                             "etag": raw.etag,
                                             "last_modified": raw.last_modified,
                                             "sitemap_lastmod": curr_lm,
+                                            **_enrichment_fields(parsed, page_type),
                                         }
                                     )
                                     _enqueue_discovered_links(
                                         item,
                                         fetched_result=fetched_result,
                                         chrome_links=[],
+                                        follow_links=is_own_site or not parsed["nofollow"],
                                     )
                                     inflight_fetches -= 1
                                     cond.notify_all()
@@ -1759,6 +1925,43 @@ class WebsiteCrawler:
                 # Flush all remaining queued pages cleanly through single writer task
                 await write_queue.put(None)
                 await writer_task
+
+                if final_status == "completed" and not (
+                    cancel_event is not None and cancel_event.is_set()
+                ):
+                    t_post = self._time()
+                    try:
+                        await self._post_crawl_quality(
+                            crawl_id=crawl_id,
+                            crawl_session=crawl_session,
+                            concurrency=max(1, aimd.current_concurrency),
+                            delay_seconds=delay_seconds,
+                            sitemap_urls=sitemap_urls_set,
+                            robots=rp,
+                            cancel_event=cancel_event,
+                        )
+                    except Exception as exc:  # never fail a finished crawl on analysis
+                        logger.warning(
+                            "Post-crawl data quality analysis failed",
+                            extra={"crawl_id": crawl_id, "error": str(exc)},
+                        )
+                        summary_acc.add_warning(
+                            f"Post-crawl link/content analysis failed: {exc}"[:300]
+                        )
+                    try:
+                        await loop.run_in_executor(
+                            executor,
+                            lambda: run_crawl_analysis(self._website_store, crawl_id),
+                        )
+                    except Exception as exc:  # never fail a finished crawl on analysis
+                        logger.warning(
+                            "Post-crawl brand/tech/keyword analysis failed",
+                            extra={"crawl_id": crawl_id, "error": str(exc)},
+                        )
+                        summary_acc.add_warning(
+                            f"Brand kit / tech / keyword analysis failed: {exc}"[:300]
+                        )
+                    post_process_acc[0] += max(0.0, self._time() - t_post)
 
                 return self._finalize_crawl(
                     crawl_id=crawl_id,
@@ -1831,6 +2034,207 @@ class WebsiteCrawler:
             )
         finally:
             executor.shutdown(wait=False)
+
+    async def _post_crawl_quality(
+        self,
+        *,
+        crawl_id: str,
+        crawl_session: CrawlHttpSession,
+        concurrency: int,
+        delay_seconds: float,
+        sitemap_urls: set[str],
+        robots: RobotFileParser | None,
+        cancel_event: asyncio.Event | None,
+    ) -> None:
+        """Boilerplate removal, link graph, orphan detection and broken internal link checks."""
+        store = self._website_store
+
+        # 1. Site-level boilerplate removal on main_text.
+        texts = store.load_main_texts(crawl_id)
+        boilerplate = find_boilerplate_lines(list(texts.values()))
+        if boilerplate:
+            updates = {
+                pid: strip_boilerplate(txt, boilerplate)
+                for pid, txt in texts.items()
+                if txt
+            }
+            changed = {pid: t for pid, t in updates.items() if t != texts.get(pid)}
+            store.update_main_texts(crawl_id, changed)
+
+        # 2. Link graph.
+        pages, links = store.get_crawl_link_graph_inputs(crawl_id)
+        ok_pages = [p for p in pages if p["fetch_status"] in ("success", "unchanged")]
+        page_by_key: dict[str, dict[str, Any]] = {}
+        for p in ok_pages:
+            page_by_key.setdefault(_loose_url_key(p["canonical_url"]), p)
+            if p.get("final_url"):
+                page_by_key.setdefault(_loose_url_key(p["final_url"]), p)
+        known_keys: set[str] = set()
+        for p in pages:
+            known_keys.add(_loose_url_key(p["canonical_url"]))
+            if p.get("final_url"):
+                known_keys.add(_loose_url_key(p["final_url"]))
+        page_key_by_id = {p["page_id"]: _loose_url_key(p["canonical_url"]) for p in ok_pages}
+        failed_by_key = {
+            _loose_url_key(p["canonical_url"]): p
+            for p in pages
+            if p["fetch_status"] == "failed"
+        }
+        failed_linked: dict[str, dict[str, Any]] = {}
+
+        content_in: dict[str, set[str]] = {p["page_id"]: set() for p in ok_pages}
+        any_in: dict[str, set[str]] = {p["page_id"]: set() for p in ok_pages}
+        content_out: dict[str, set[str]] = {p["page_id"]: set() for p in ok_pages}
+        linked_keys: set[str] = set()
+        uncrawled_targets: dict[str, dict[str, Any]] = {}
+        internal_total = 0
+        external_total = 0
+        url_by_id = {p["page_id"]: p["canonical_url"] for p in pages}
+
+        for link in links:
+            if not link["is_internal"]:
+                external_total += 1
+                continue
+            internal_total += 1
+            from_id = link["from_page_id"]
+            to_key = _loose_url_key(link["to_url"])
+            if to_key == page_key_by_id.get(from_id):
+                continue
+            linked_keys.add(to_key)
+            is_content = link["position"] not in CHROME_POSITIONS
+            target = page_by_key.get(to_key)
+            if target is not None:
+                any_in[target["page_id"]].add(from_id)
+                if is_content:
+                    content_in[target["page_id"]].add(from_id)
+            if is_content and from_id in content_out:
+                content_out[from_id].add(to_key)
+            failed_page = failed_by_key.get(to_key)
+            if failed_page is not None:
+                f_entry = failed_linked.setdefault(
+                    to_key,
+                    {
+                        "url": failed_page["canonical_url"],
+                        "http_status": failed_page.get("http_status"),
+                        "error": failed_page.get("error"),
+                        "source_pages": [],
+                    },
+                )
+                src = url_by_id.get(from_id)
+                if (
+                    src
+                    and src not in f_entry["source_pages"]
+                    and len(f_entry["source_pages"]) < MAX_SOURCE_PAGES_PER_BROKEN_LINK
+                ):
+                    f_entry["source_pages"].append(src)
+            if to_key not in known_keys:
+                entry = uncrawled_targets.setdefault(
+                    to_key, {"url": link["to_url"], "count": 0, "sources": []}
+                )
+                entry["count"] += 1
+                src_url = url_by_id.get(from_id)
+                if (
+                    src_url
+                    and src_url not in entry["sources"]
+                    and len(entry["sources"]) < MAX_SOURCE_PAGES_PER_BROKEN_LINK
+                ):
+                    entry["sources"].append(src_url)
+
+        counts = {
+            pid: (len(content_in[pid]), len(content_out[pid])) for pid in content_in
+        }
+        top_linked = sorted(
+            ok_pages, key=lambda p: (-len(content_in[p["page_id"]]), p["canonical_url"])
+        )[:10]
+        no_out = [
+            p["canonical_url"]
+            for p in ok_pages
+            if not content_out[p["page_id"]]
+        ][:50]
+
+        orphans: list[str] = [
+            p["canonical_url"]
+            for p in ok_pages
+            if p["depth"] > 0 and not any_in[p["page_id"]]
+        ]
+        include_sitemap = bool(sitemap_urls) and len(ok_pages) >= 0.9 * len(sitemap_urls)
+        if include_sitemap:
+            for sm_url in sorted(sitemap_urls):
+                key = _loose_url_key(sm_url)
+                if key not in known_keys and key not in linked_keys:
+                    orphans.append(sm_url)
+        coverage_note = f"Based on {len(ok_pages)} crawled pages"
+        if sitemap_urls:
+            coverage_note += f"; the sitemap lists {len(sitemap_urls)} URLs"
+            if not include_sitemap:
+                coverage_note += (
+                    ". Sitemap URLs were not checked for orphans because less than 90% "
+                    "of the sitemap was crawled"
+                )
+        coverage_note += "."
+
+        # 3. Broken internal links among targets that were not crawled.
+        candidates = sorted(
+            uncrawled_targets.values(), key=lambda e: (-e["count"], e["url"])
+        )
+        if robots is not None:
+            candidates = [
+                c for c in candidates
+                if robots.can_fetch(self._fetcher.USER_AGENT, c["url"])
+            ]
+        candidates = candidates[:MAX_BROKEN_LINK_CHECKS]
+        semaphore = asyncio.Semaphore(max(1, concurrency))
+        broken: list[dict[str, Any]] = []
+
+        async def _probe(entry: dict[str, Any]) -> None:
+            if cancel_event is not None and cancel_event.is_set():
+                return
+            async with semaphore:
+                if delay_seconds > 0:
+                    await self._sleep(delay_seconds)
+                result = await self._fetcher.probe_url(
+                    entry["url"],
+                    client=crawl_session.client,
+                    dns_resolver=crawl_session.dns_resolver,
+                )
+            if result.is_broken or (result.http_status is None and result.error):
+                if result.error and "Blocked" in result.error:
+                    return
+                broken.append(
+                    {
+                        "url": entry["url"],
+                        "http_status": result.http_status,
+                        "error": result.error,
+                        "source_pages": entry["sources"],
+                    }
+                )
+
+        if candidates:
+            await asyncio.gather(*(_probe(c) for c in candidates))
+        broken.extend(failed_linked.values())
+        broken.sort(key=lambda b: (b["http_status"] is None, b["url"]))
+
+        links_summary = {
+            "internal_links_total": internal_total,
+            "external_links_total": external_total,
+            "targets_checked": len(candidates),
+            "broken_links_count": len(broken),
+            "broken_links": broken,
+            "orphan_pages_count": len(orphans),
+            "orphan_pages": orphans[:MAX_ORPHANS_LISTED],
+            "top_linked_pages": [
+                {
+                    "url": p["canonical_url"],
+                    "title": p.get("title"),
+                    "inlinks": len(content_in[p["page_id"]]),
+                }
+                for p in top_linked
+                if content_in[p["page_id"]]
+            ],
+            "pages_without_internal_links": no_out,
+            "coverage_note": coverage_note,
+        }
+        store.save_link_graph_results(crawl_id, counts=counts, links_summary=links_summary)
 
     async def _drain_writer_on_abort(
         self,

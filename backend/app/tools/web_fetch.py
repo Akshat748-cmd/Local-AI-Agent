@@ -639,6 +639,21 @@ class RawFetchResult:
     etag: str | None = None
     last_modified: str | None = None
     not_modified: bool = False
+    x_robots_tag: str | None = None
+
+
+@dataclass(frozen=True)
+class ProbeResult:
+    """Outcome of a lightweight SSRF-safe URL status probe (HEAD with GET fallback)."""
+
+    url: str
+    final_url: str | None
+    http_status: int | None
+    error: str | None = None
+
+    @property
+    def is_broken(self) -> bool:
+        return self.http_status is not None and self.http_status >= 400
 
 
 class _SSRFPinnedNetworkBackend(AnyIOBackend):
@@ -894,6 +909,7 @@ class WebPageFetcher:
                             etag=response.headers.get("etag"),
                             last_modified=response.headers.get("last-modified"),
                             not_modified=False,
+                            x_robots_tag=(response.headers.get("x-robots-tag") or None),
                         )
                 except WebFetchError:
                     raise
@@ -928,6 +944,60 @@ class WebPageFetcher:
             transport=active_transport,
         ) as owned_client:
             return await _execute_with_client(owned_client)
+
+    async def probe_url(
+        self,
+        url: str,
+        *,
+        client: httpx.AsyncClient,
+        dns_resolver: DnsResolver | None = None,
+    ) -> ProbeResult:
+        """Return the HTTP status of url using HEAD (GET fallback) without downloading the body.
+
+        Every hop (including redirects) is re-validated against the SSRF policy.
+        """
+        active_resolver = dns_resolver or self._dns_resolver
+        try:
+            current_url = validate_public_url(url, dns_resolver=active_resolver)
+        except WebFetchError as exc:
+            return ProbeResult(url=url, final_url=None, http_status=None, error=exc.message)
+
+        async def _one(method: str) -> ProbeResult:
+            nonlocal current_url
+            for redirect_count in range(self._max_redirects + 1):
+                async with client.stream(method, current_url) as response:
+                    if response.status_code in _REDIRECT_STATUSES:
+                        location = response.headers.get("location")
+                        if not location or redirect_count >= self._max_redirects:
+                            return ProbeResult(
+                                url=url,
+                                final_url=current_url,
+                                http_status=response.status_code,
+                                error="redirect_unresolved",
+                            )
+                        current_url = validate_public_url(
+                            urljoin(current_url, location.strip()),
+                            dns_resolver=active_resolver,
+                        )
+                        continue
+                    return ProbeResult(
+                        url=url,
+                        final_url=current_url,
+                        http_status=response.status_code,
+                    )
+            return ProbeResult(url=url, final_url=current_url, http_status=None, error="redirect_loop")
+
+        try:
+            result = await _one("HEAD")
+            if result.http_status in {405, 501, 403}:
+                result = await _one("GET")
+            return result
+        except WebFetchError as exc:
+            return ProbeResult(url=url, final_url=current_url, http_status=None, error=exc.message)
+        except httpx.TimeoutException:
+            return ProbeResult(url=url, final_url=current_url, http_status=None, error="timeout")
+        except httpx.RequestError:
+            return ProbeResult(url=url, final_url=current_url, http_status=None, error="network_error")
 
     async def fetch(self, args: WebFetchArgs) -> WebFetchResult:
         """Fetch and analyze a public HTML page with strict SSRF and size guards."""

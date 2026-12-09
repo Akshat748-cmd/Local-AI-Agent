@@ -44,6 +44,7 @@ PageFetchStatus = Literal[
     "skipped",
     "duplicate",
     "unchanged",
+    "canonical_duplicate",
     "COMPLETED",
     "FAILED",
     "SKIPPED",

@@ -587,6 +587,10 @@ class CrawlSessionModel(Base):
     total_bytes_fetched: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     summary_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     timings_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    links_summary_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    brand_kit_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    tech_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    keywords_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, index=True)
     completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
@@ -639,9 +643,99 @@ class CrawledPageModel(Base):
     etag: Mapped[str | None] = mapped_column(String(512), nullable=True)
     last_modified: Mapped[str | None] = mapped_column(String(512), nullable=True)
     sitemap_lastmod: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    main_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    main_word_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    canonical_url_declared: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    robots_meta: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    noindex: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
+    nofollow: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
+    inlinks_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    outlinks_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    links_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    images_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    head_assets_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     fetched_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
 
     crawl_session: Mapped[CrawlSessionModel] = relationship(back_populates="pages")
+
+
+class PageLinkModel(Base):
+    """Directed link edge found on a crawled page (internal and external)."""
+
+    __tablename__ = "page_links"
+    __table_args__ = (
+        Index("ix_page_links_crawl_to", "crawl_id", "to_url"),
+        Index("ix_page_links_crawl_from", "crawl_id", "from_page_id"),
+    )
+
+    link_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    crawl_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("crawl_sessions.crawl_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    project_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("projects.project_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    from_page_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("crawled_pages.page_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    to_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    anchor_text: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    is_internal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    rel_nofollow: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    position: Mapped[str] = mapped_column(String(16), nullable=False, default="other")
+
+
+class PageImageModel(Base):
+    """Image referenced by a crawled page (not downloaded)."""
+
+    __tablename__ = "page_images"
+    __table_args__ = (
+        UniqueConstraint("crawl_id", "page_id", "src", name="uq_page_image_per_page"),
+        Index("ix_page_images_crawl", "crawl_id"),
+    )
+
+    image_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    crawl_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("crawl_sessions.crawl_id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    project_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("projects.project_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    page_id: Mapped[str] = mapped_column(
+        String(64),
+        ForeignKey("crawled_pages.page_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    src: Mapped[str] = mapped_column(String(2048), nullable=False)
+    alt: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    width: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    height: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    in_main_content: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    is_logo: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    source_page_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
 class WebsiteFindingModel(Base):

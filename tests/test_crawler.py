@@ -364,7 +364,11 @@ def test_out_of_scope_non_html_links_max_pages_duplicate_and_failed(
             assert det2.pages_failed == 1
             pages2, _ = ws2.list_project_crawl_pages(proj2.project_id, det2.crawl_id)  # type: ignore[misc]
             by_url2 = {p.canonical_url: p for p in pages2}
-            assert by_url2["https://acme.example/alpha-dup"].fetch_status == "duplicate"
+            # Workers run concurrently, so either twin may finish first; exactly one is the duplicate.
+            assert {
+                by_url2["https://acme.example/alpha"].fetch_status,
+                by_url2["https://acme.example/alpha-dup"].fetch_status,
+            } == {"success", "duplicate"}
             assert by_url2["https://acme.example/broken"].fetch_status == "failed"
             assert by_url2["https://acme.example/extra"].fetch_status == "success"
         finally:
@@ -788,7 +792,7 @@ def test_v4_to_v5_migration_upgrades_existing_database(tmp_path: Path) -> None:
     db = DatabaseManager(db_path)
     try:
         db.initialize_schema()
-        assert CURRENT_SCHEMA_VERSION == 6
+        assert CURRENT_SCHEMA_VERSION == 8
         with db.session_scope() as session:
             versions = [
                 row.version
@@ -796,7 +800,7 @@ def test_v4_to_v5_migration_upgrades_existing_database(tmp_path: Path) -> None:
                     select(SchemaMigrationModel).order_by(SchemaMigrationModel.version.asc())
                 ).all()
             ]
-            assert versions == [1, 2, 3, 4, 5, 6]
+            assert versions == [1, 2, 3, 4, 5, 6, 7, 8]
 
             cp_cols = {
                 row[1]
@@ -1173,7 +1177,11 @@ def test_concurrency_exact_max_pages_and_priority_order_with_8_workers(
         class _AsyncDelayTransport(httpx.AsyncBaseTransport):
             async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
                 u = str(request.url)
-                if not u.endswith("/robots.txt") and "sitemap" not in u:
+                if (
+                    request.method == "GET"
+                    and not u.endswith("/robots.txt")
+                    and "sitemap" not in u
+                ):
                     requested_order.append(u)
                     await asyncio.sleep(0.01)
                 if u in all_routes:
@@ -1889,7 +1897,7 @@ def test_v5_to_v6_migration_upgrades_existing_database(tmp_path: Path) -> None:
 
     db = DatabaseManager(db_path)
     try:
-        assert CURRENT_SCHEMA_VERSION == 6
+        assert CURRENT_SCHEMA_VERSION == 8
         proj = ProjectStore(db).get_project("p-v5")
         assert proj is not None
         assert proj.is_own_site is False
