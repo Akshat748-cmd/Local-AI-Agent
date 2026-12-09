@@ -9,7 +9,7 @@
 **Fix:** Always invoke the project's Python 3.11 virtual environment interpreter explicitly:
 
 ```powershell
-D:\Python311\python.exe --version
+py -3.11 --version
 .\backend\.venv\Scripts\python.exe -m pytest -v
 ```
 
@@ -63,7 +63,7 @@ D:\Python311\python.exe --version
 
 ## 5. `Files` Browser Shows `403` / Blocked File Error
 
-**Symptom:** Opening `.env`, `.db`, keys, or files outside `D:\Local Ai Agents` fails with a security alert.
+**Symptom:** Opening `.env`, `.db`, keys, or files outside the configured workspace root fails with a security alert.
 
 **Cause:** This is expected behavior from `WorkspaceTools` path containment and sensitive-file protection.
 
@@ -73,12 +73,12 @@ D:\Python311\python.exe --version
 
 **Fix:**
 1. Stop the backend cleanly with `stop-agent.bat`.
-2. Create a safe backup before inspecting or restoring:
+2. Create a safe backup before inspecting or restoring (from the repository root):
    ```powershell
-   cd "D:\Local Ai Agents\backend"
+   cd backend
    .\.venv\Scripts\python.exe -m app.database.backup
    ```
-3. To restore a known-good backup:
+3. To restore a known-good backup (from `backend/`):
    ```powershell
-   .\.venv\Scripts\python.exe -m app.database.backup --restore "D:\Local Ai Agents\data\backups\<backup>.db"
+   .\.venv\Scripts\python.exe -m app.database.backup --restore "..\data\backups\<backup>.db"
    ```

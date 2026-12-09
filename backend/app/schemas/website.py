@@ -173,6 +173,7 @@ class WebsiteAnalysisReport(BaseModel):
 
     analysis_id: str
     task_id: str
+    project_id: str | None = None
     crawl_id: str | None = None
     business_profile_id: str | None = None
     analysis_scope: AnalysisScope = "single_page"
@@ -215,6 +216,7 @@ class WebsiteAnalysisSummaryItem(BaseModel):
 
     analysis_id: str
     task_id: str
+    project_id: str | None = None
     crawl_id: str | None = None
     business_profile_id: str | None = None
     analysis_scope: AnalysisScope = "single_page"
@@ -252,6 +254,7 @@ class BusinessProfileRecord(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     profile_id: str
+    project_id: str | None = None
     root_domain: str
     canonical_url: str
     company_name: str | None = None
@@ -276,6 +279,7 @@ class CrawlSessionRecord(BaseModel):
 
     crawl_id: str
     task_id: str
+    project_id: str | None = None
     seed_url: str
     root_domain: str
     status: CrawlSessionStatus

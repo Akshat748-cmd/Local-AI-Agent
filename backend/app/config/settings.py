@@ -35,8 +35,8 @@ class Settings(BaseSettings):
     cors_origins: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["http://127.0.0.1:3000", "http://localhost:3000"]
     )
-    data_dir: str = Field(default="../data")
-    database_path: str | None = Field(default=None)
+    data_dir: str = Field(default=str(PROJECT_ROOT / "data"))
+    database_path: str = Field(default=str(PROJECT_ROOT / "data" / "agent.db"))
     sqlite_busy_timeout_ms: int = Field(default=5000, ge=100, le=60000)
 
     workspace_root: str = Field(default=str(PROJECT_ROOT))
@@ -78,11 +78,12 @@ class Settings(BaseSettings):
         return normalized
 
     def resolve_database_path(self) -> str:
-        """Return configured SQLite path, defaulting to D:\\Local Ai Agents\\data\\agent.db."""
-        if self.database_path is not None and self.database_path.strip():
-            return self.database_path.strip()
-        if self.app_env == "test":
+        """Return configured SQLite path, defaulting to <repo_root>/data/agent.db (or :memory: in test env)."""
+        if self.app_env == "test" and "database_path" not in self.model_fields_set:
             return ":memory:"
+        configured = self.database_path.strip()
+        if configured:
+            return configured
         return str(PROJECT_ROOT / "data" / "agent.db")
 
 

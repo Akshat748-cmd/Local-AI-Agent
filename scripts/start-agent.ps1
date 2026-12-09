@@ -80,7 +80,7 @@ Write-Host "============================================================" -Foreg
 
 if (-not (Test-Path $VenvPython)) {
     Write-Host "[ERROR] Python 3.11 virtual environment not found at: $VenvPython" -ForegroundColor Red
-    Write-Host "Run INSTALLATION.md steps first to create backend\.venv with D:\Python311\python.exe." -ForegroundColor Yellow
+    Write-Host "Run INSTALLATION.md steps first to create backend\.venv with Python 3.11." -ForegroundColor Yellow
     exit 1
 }
 

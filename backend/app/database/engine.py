@@ -17,7 +17,7 @@ from app.database.models import Base, SchemaMigrationModel
 
 logger = get_logger(__name__)
 
-CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 4
 
 
 class DatabaseManager:
@@ -94,10 +94,12 @@ class DatabaseManager:
             Base.metadata.create_all(self._engine)
             with self.session_scope() as session:
                 self._migrate_website_analyses_v3(session)
+                self._migrate_projects_v4(session)
                 migrations = [
                     (1, "initial_sqlite_persistence_schema"),
                     (2, "website_intelligence_reports_schema"),
                     (3, "website_intelligence_crawler_and_profiles_schema"),
+                    (4, "projects_and_project_scoping_schema"),
                 ]
                 for ver, mig_name in migrations:
                     existing = session.scalar(
@@ -151,6 +153,135 @@ class DatabaseManager:
             text(
                 "CREATE INDEX IF NOT EXISTS ix_website_analyses_business_profile_id "
                 "ON website_analyses (business_profile_id)"
+            )
+        )
+
+    @staticmethod
+    def _migrate_projects_v4(session: Session) -> None:
+        """Idempotently add project_id scoping columns and update business_profiles uniqueness."""
+        # 1. website_analyses.project_id
+        wa_cols = {
+            str(row[1])
+            for row in session.execute(text("PRAGMA table_info(website_analyses)")).all()
+        }
+        if "project_id" not in wa_cols:
+            session.execute(
+                text(
+                    "ALTER TABLE website_analyses ADD COLUMN project_id VARCHAR(64) "
+                    "REFERENCES projects(project_id) ON DELETE CASCADE"
+                )
+            )
+        session.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_website_analyses_project_id "
+                "ON website_analyses (project_id)"
+            )
+        )
+
+        # 2. crawl_sessions.project_id
+        cs_cols = {
+            str(row[1])
+            for row in session.execute(text("PRAGMA table_info(crawl_sessions)")).all()
+        }
+        if "project_id" not in cs_cols:
+            session.execute(
+                text(
+                    "ALTER TABLE crawl_sessions ADD COLUMN project_id VARCHAR(64) "
+                    "REFERENCES projects(project_id) ON DELETE CASCADE"
+                )
+            )
+        session.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_crawl_sessions_project_id "
+                "ON crawl_sessions (project_id)"
+            )
+        )
+
+        # 3. business_profiles: add project_id and replace UNIQUE(root_domain) with UNIQUE(project_id, root_domain)
+        bp_cols = {
+            str(row[1])
+            for row in session.execute(text("PRAGMA table_info(business_profiles)")).all()
+        }
+        if "project_id" not in bp_cols:
+            session.execute(
+                text(
+                    """
+                    CREATE TABLE business_profiles_v4 (
+                        profile_id VARCHAR(64) PRIMARY KEY,
+                        project_id VARCHAR(64) REFERENCES projects(project_id) ON DELETE CASCADE,
+                        root_domain VARCHAR(255) NOT NULL,
+                        canonical_url VARCHAR(2048) NOT NULL,
+                        company_name VARCHAR(255),
+                        industry VARCHAR(255),
+                        target_audience TEXT,
+                        positioning_summary TEXT,
+                        usps_json TEXT NOT NULL,
+                        products_services_json TEXT NOT NULL,
+                        brand_identity_json TEXT NOT NULL,
+                        contacts_json TEXT NOT NULL,
+                        social_links_json TEXT NOT NULL,
+                        tech_stack_json TEXT NOT NULL,
+                        latest_analysis_id VARCHAR(64) REFERENCES website_analyses(analysis_id) ON DELETE SET NULL,
+                        created_at DATETIME NOT NULL,
+                        updated_at DATETIME NOT NULL,
+                        CONSTRAINT uq_business_profile_project_domain UNIQUE (project_id, root_domain)
+                    )
+                    """
+                )
+            )
+            session.execute(
+                text(
+                    """
+                    INSERT INTO business_profiles_v4 (
+                        profile_id, project_id, root_domain, canonical_url,
+                        company_name, industry, target_audience, positioning_summary,
+                        usps_json, products_services_json, brand_identity_json,
+                        contacts_json, social_links_json, tech_stack_json,
+                        latest_analysis_id, created_at, updated_at
+                    )
+                    SELECT
+                        profile_id, NULL, root_domain, canonical_url,
+                        company_name, industry, target_audience, positioning_summary,
+                        usps_json, products_services_json, brand_identity_json,
+                        contacts_json, social_links_json, tech_stack_json,
+                        latest_analysis_id, created_at, updated_at
+                    FROM business_profiles
+                    """
+                )
+            )
+            session.execute(text("DROP TABLE business_profiles"))
+            session.execute(text("ALTER TABLE business_profiles_v4 RENAME TO business_profiles"))
+
+        session.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_business_profiles_project_id "
+                "ON business_profiles (project_id)"
+            )
+        )
+        session.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_business_profiles_root_domain "
+                "ON business_profiles (root_domain)"
+            )
+        )
+        session.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_business_profiles_latest_analysis_id "
+                "ON business_profiles (latest_analysis_id)"
+            )
+        )
+        session.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_business_profiles_updated_at "
+                "ON business_profiles (updated_at)"
+            )
+        )
+
+        # 4. Ensure active root_domain uniqueness index exists on projects
+        session.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_projects_active_root_domain "
+                "ON projects (root_domain) WHERE status = 'active'"
             )
         )
 

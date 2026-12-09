@@ -172,7 +172,7 @@ describe("Production Data Integrity (Zero Static/Demo Fallbacks)", () => {
     render(<SettingsView />);
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.queryByText("qwen3:1.7b")).toBeNull();
-    expect(screen.queryByText("D:\\Local Ai Agents")).toBeNull();
+    expect(screen.queryByText(/Local Ai Agents|agent\.db/)).toBeNull();
     expect(screen.queryByText(/workspace\.write_file — Disabled/)).toBeNull();
   });
 

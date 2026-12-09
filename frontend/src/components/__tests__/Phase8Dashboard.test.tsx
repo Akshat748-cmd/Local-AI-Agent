@@ -34,14 +34,14 @@ describe("Phase 8 Dashboard Views", () => {
       },
       database: {
         status: "ok",
-        path: "D:\\Local Ai Agents\\data\\agent.db",
+        path: "./data/agent.db",
         wal_mode: true,
         foreign_keys: true,
         detail: "SQLite database connected and operational.",
       },
       workspace: {
         status: "ok",
-        workspace_root: "D:\\Local Ai Agents",
+        workspace_root: ".",
         notes_subdir: "data/notes",
         detail: "Scoped workspace directory is accessible.",
       },
@@ -221,14 +221,14 @@ describe("Phase 8 Dashboard Views", () => {
               },
               database: {
                 status: "ok",
-                path: "D:\\Local Ai Agents\\data\\agent.db",
+                path: "./data/agent.db",
                 wal_mode: true,
                 foreign_keys: true,
                 detail: "SQLite ok",
               },
               workspace: {
                 status: "ok",
-                workspace_root: "D:\\Local Ai Agents",
+                workspace_root: ".",
                 notes_subdir: "data/notes",
                 detail: "Workspace ok",
               },

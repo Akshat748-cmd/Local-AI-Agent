@@ -3,6 +3,7 @@ export interface NavItem {
   href: string;
   description: string;
   iconName:
+    | "projects"
     | "chat"
     | "website"
     | "documents"
@@ -13,6 +14,12 @@ export interface NavItem {
 }
 
 export const PRIMARY_NAV_ITEMS: NavItem[] = [
+  {
+    label: "Projects",
+    href: "/projects",
+    description: "Manage isolated business website projects",
+    iconName: "projects",
+  },
   {
     label: "Chat",
     href: "/chat",
@@ -59,6 +66,11 @@ export const SETTINGS_NAV_ITEM: NavItem = {
 };
 
 export const ROUTE_META: Array<{ match: string; label: string; description: string }> = [
+  {
+    match: "/projects",
+    label: "Projects",
+    description: "Manage isolated business website projects",
+  },
   {
     match: "/website-analyzer",
     label: "Website Analyzer",

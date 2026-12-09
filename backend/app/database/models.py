@@ -12,6 +12,7 @@ from sqlalchemy import (
     Text,
     TypeDecorator,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -395,6 +396,36 @@ class ArtifactModel(Base):
     task: Mapped[TaskModel] = relationship(back_populates="artifacts")
 
 
+class ProjectModel(Base):
+    """Persisted marketing project representing a single business website."""
+
+    __tablename__ = "projects"
+    __table_args__ = (
+        Index("ix_projects_status_created", "status", "created_at"),
+        Index(
+            "uq_projects_active_root_domain",
+            "root_domain",
+            unique=True,
+            sqlite_where=text("status = 'active'"),
+        ),
+    )
+
+    project_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    website_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    root_domain: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="active",
+        server_default="active",
+        index=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, index=True)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+
+
 class WebsiteAnalysisModel(Base):
     """Persisted Website Intelligence extractions and local AI reports."""
 
@@ -408,6 +439,12 @@ class WebsiteAnalysisModel(Base):
         String(64),
         ForeignKey("tasks.task_id", ondelete="CASCADE"),
         nullable=False,
+        index=True,
+    )
+    project_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("projects.project_id", ondelete="CASCADE"),
+        nullable=True,
         index=True,
     )
     crawl_id: Mapped[str | None] = mapped_column(
@@ -452,10 +489,23 @@ class BusinessProfileModel(Base):
     """Persistent domain-keyed business intelligence profile across historical crawls."""
 
     __tablename__ = "business_profiles"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id",
+            "root_domain",
+            name="uq_business_profile_project_domain",
+        ),
+    )
 
     profile_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    project_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("projects.project_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
     root_domain: Mapped[str] = mapped_column(
-        String(255), nullable=False, unique=True, index=True
+        String(255), nullable=False, index=True
     )
     canonical_url: Mapped[str] = mapped_column(String(2048), nullable=False)
     company_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -491,6 +541,12 @@ class CrawlSessionModel(Base):
         String(64),
         ForeignKey("tasks.task_id", ondelete="CASCADE"),
         nullable=False,
+        index=True,
+    )
+    project_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("projects.project_id", ondelete="CASCADE"),
+        nullable=True,
         index=True,
     )
     seed_url: Mapped[str] = mapped_column(String(2048), nullable=False)

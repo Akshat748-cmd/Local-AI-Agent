@@ -13,7 +13,7 @@ A private, local-first AI assistant and approval-gated task agent built for Wind
   - `workspace.read_file` — Read safe workspace text files while blocking `.env`, secrets, keys, binaries, and path traversal.
   - `notes.save_summary` — Save approved markdown summary notes strictly inside `data/notes/`.
 - **Restricted Tools Remain Disabled**: `workspace.write_file` and `system.run_command` are registered as non-executable (`executable=False`) and cannot be enabled from the UI.
-- **Durable SQLite Persistence**: Conversations, messages, task plans, approvals, execution runs, step outputs, task events, logs, and artifact metadata persist across restarts in `D:\Local Ai Agents\data\agent.db`.
+- **Durable SQLite Persistence**: Conversations, messages, task plans, approvals, execution runs, step outputs, task events, logs, and artifact metadata persist across restarts in `data/agent.db` (relative to the repository root).
 
 ---
 
@@ -46,14 +46,14 @@ Once prerequisites and environments are installed (see [INSTALLATION.md](INSTALL
 ### Backend (Python 3.11 Virtual Environment)
 
 ```powershell
-cd "D:\Local Ai Agents\backend"
+cd backend
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 ### Frontend (Next.js)
 
 ```powershell
-cd "D:\Local Ai Agents\frontend"
+cd frontend
 npm run build
 npm run start
 ```
@@ -61,7 +61,7 @@ npm run start
 Or for frontend development with hot reload:
 
 ```powershell
-cd "D:\Local Ai Agents\frontend"
+cd frontend
 npm run dev
 ```
 
@@ -71,15 +71,16 @@ npm run dev
 
 ### Backend Tests (Python 3.11 `.venv` required)
 
+From the repository root:
+
 ```powershell
-cd "D:\Local Ai Agents"
 .\backend\.venv\Scripts\python.exe -m pytest -v
 ```
 
 ### Frontend Tests, Typecheck & Build
 
 ```powershell
-cd "D:\Local Ai Agents\frontend"
+cd frontend
 npm test
 npm run typecheck
 npm run build

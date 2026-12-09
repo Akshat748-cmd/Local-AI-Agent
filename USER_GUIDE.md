@@ -54,7 +54,7 @@ The Overview screen gives you a real-time snapshot of your local assistant:
 
 ## 6. Files (`/files`)
 
-- **Scoped Read-Only Workspace Browser**: Inspect directories and text files inside the configured workspace root (`D:\Local Ai Agents`).
+- **Scoped Read-Only Workspace Browser**: Inspect directories and text files inside the configured workspace root (defaults to the repository root).
 - **Safety Guarantees**:
   - Strictly read-only (no rename, edit, or delete controls).
   - Enforces the same security guards as `workspace.read_file`: `.env`, credential/secret/key files, binaries, large files, and path traversal are blocked automatically.
@@ -77,14 +77,14 @@ The Overview screen gives you a real-time snapshot of your local assistant:
 
 Run these commands with the Python 3.11 `.venv` (ideally when backend writes are idle):
 
-Create a backup:
+Create a backup (from the repository root):
 ```powershell
-cd "D:\Local Ai Agents\backend"
+cd backend
 .\.venv\Scripts\python.exe -m app.database.backup
 ```
 
-Restore from a backup file:
+Restore from a backup file (from the repository root):
 ```powershell
-cd "D:\Local Ai Agents\backend"
-.\.venv\Scripts\python.exe -m app.database.backup --restore "D:\Local Ai Agents\data\backups\<backup-file>.db"
+cd backend
+.\.venv\Scripts\python.exe -m app.database.backup --restore "..\data\backups\<backup-file>.db"
 ```

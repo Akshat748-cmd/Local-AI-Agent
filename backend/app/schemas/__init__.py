@@ -17,6 +17,14 @@ from app.schemas.health import (
     SystemStatusResponse,
     WorkspaceStatusInfo,
 )
+from app.schemas.projects import (
+    ProjectCreate,
+    ProjectListResponse,
+    ProjectRecord,
+    ProjectScopedResources,
+    ProjectStatus,
+    ProjectUpdate,
+)
 from app.schemas.tasks import (
     ActivityListResponse,
     ApprovalStatus,
@@ -86,6 +94,12 @@ __all__ = [
     "BackendStatusInfo",
     "DatabaseStatusInfo",
     "PlanStep",
+    "ProjectCreate",
+    "ProjectListResponse",
+    "ProjectRecord",
+    "ProjectScopedResources",
+    "ProjectStatus",
+    "ProjectUpdate",
     "RejectTaskRequest",
     "RiskLevel",
     "StepExecutionResult",

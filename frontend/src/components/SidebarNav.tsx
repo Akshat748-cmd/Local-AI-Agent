@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   FileText,
+  FolderKanban,
   Globe,
   History,
   Layers,
@@ -16,6 +17,8 @@ import { PRIMARY_NAV_ITEMS, type NavItem } from "@/lib/navigation";
 export function NavIcon({ name }: { name: NavItem["iconName"] }) {
   const iconClass = "h-4 w-4 shrink-0";
   switch (name) {
+    case "projects":
+      return <FolderKanban className={iconClass} />;
     case "chat":
       return <MessageSquare className={iconClass} />;
     case "website":

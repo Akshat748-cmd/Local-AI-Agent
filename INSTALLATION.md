@@ -5,12 +5,11 @@ Follow these steps to install dependencies cleanly for the Local-First Personal 
 ## Prerequisites
 
 1. **Python 3.11.9**
-   - Expected path on this workstation: `D:\Python311\python.exe`
-   - Verify:
+   - Verify Python 3.11 is available:
      ```powershell
-     D:\Python311\python.exe --version
+     py -3.11 --version
      ```
-   - Note: Global `python` on `PATH` may point to another version (e.g. Python 3.14). Always use `D:\Python311\python.exe` when creating the backend `.venv`, and always invoke backend commands through `backend\.venv\Scripts\python.exe`. Do not uninstall other system Python installations.
+   - Note: Global `python` on `PATH` may point to another version. Use Python 3.11 when creating `backend/.venv`, and always invoke backend commands through `backend/.venv` (`backend\.venv\Scripts\python.exe` on Windows, `backend/.venv/bin/python` on macOS/Linux).
 
 2. **Node.js & npm**
    - Verify Node.js (`>= 20`) and npm are available:
@@ -35,9 +34,10 @@ Follow these steps to install dependencies cleanly for the Local-First Personal 
 
 ## 1. Backend Environment Setup
 
+From the repository root:
+
 ```powershell
-cd "D:\Local Ai Agents"
-D:\Python311\python.exe -m venv backend\.venv
+py -3.11 -m venv backend\.venv
 .\backend\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\backend\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 ```
@@ -53,7 +53,7 @@ Verify the backend test suite:
 ## 2. Frontend Setup
 
 ```powershell
-cd "D:\Local Ai Agents\frontend"
+cd frontend
 npm install
 npm test
 npm run typecheck
@@ -70,15 +70,16 @@ npm run build
   - `BACKEND_PORT=8000`
   - `OLLAMA_BASE_URL=http://127.0.0.1:11434`
   - `OLLAMA_MODEL=qwen3:1.7b`
-  - `DATABASE_PATH=D:\Local Ai Agents\data\agent.db`
-  - `WORKSPACE_ROOT=D:\Local Ai Agents`
+  - `DATA_DIR` (defaults to `<repo-root>/data`)
+  - `DATABASE_PATH` (defaults to `<repo-root>/data/agent.db`)
+  - `WORKSPACE_ROOT` (defaults to `<repo-root>`)
 - Frontend API target defaults to `http://127.0.0.1:8000` (configurable via `frontend/.env.local` using `NEXT_PUBLIC_API_BASE_URL`).
 
 ---
 
 ## 4. First Launch
 
-From `D:\Local Ai Agents`:
+From the repository root:
 
 ```bat
 start-agent.bat

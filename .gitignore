@@ -10,7 +10,10 @@ venv/
 .env
 .env.local
 
-# Node / Next.js
+# Node / Next.js / TypeScript
+node_modules/
+.next/
+*.tsbuildinfo
 frontend/node_modules/
 frontend/.next/
 frontend/out/
@@ -18,4 +21,6 @@ frontend/next-env.d.ts
 
 # Local runtime data (keep directory placeholder)
 data/*
+data/*.db
+data/notes/
 !data/.gitkeep

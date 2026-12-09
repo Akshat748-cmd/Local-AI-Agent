@@ -14,6 +14,7 @@ from app.core.chat_store import ChatStore
 from app.core.executor import ToolExecutor
 from app.core.logging import configure_logging, get_logger
 from app.core.planner import AgentPlanner
+from app.core.project_store import ProjectStore
 from app.core.task_manager import TaskManager
 from app.core.website_analyzer import WebsiteAnalyzerService
 from app.core.website_store import WebsiteAnalysisStore
@@ -119,6 +120,7 @@ def create_app(
     app.state.executor = resolved_executor
     app.state.website_store = WebsiteAnalysisStore(resolved_db)
     app.state.business_profile_store = BusinessProfileStore(resolved_db)
+    app.state.project_store = ProjectStore(resolved_db)
     app.state.website_analyzer = WebsiteAnalyzerService(resolved_ollama)
 
     @app.middleware("http")

@@ -36,6 +36,7 @@ class BusinessProfileStore:
         *,
         root_domain: str,
         canonical_url: str,
+        project_id: str | None = None,
         company_name: str | None = None,
         industry: str | None = None,
         target_audience: str | None = None,
@@ -72,14 +73,21 @@ class BusinessProfileStore:
         )
 
         with self._lock, self._db.session_scope() as session:
+            domain_filter = (
+                BusinessProfileModel.project_id.is_(None)
+                if project_id is None
+                else BusinessProfileModel.project_id == project_id
+            )
             row = session.scalar(
                 select(BusinessProfileModel).where(
-                    BusinessProfileModel.root_domain == normalized_domain
+                    domain_filter,
+                    BusinessProfileModel.root_domain == normalized_domain,
                 )
             )
             if row is None:
                 row = BusinessProfileModel(
                     profile_id=uuid4().hex,
+                    project_id=project_id,
                     root_domain=normalized_domain,
                     canonical_url=canonical_url[:2048],
                     company_name=company_name[:255] if company_name else None,
@@ -140,26 +148,40 @@ class BusinessProfileStore:
                 return None
             return self._row_to_record(row)
 
-    def get_by_domain(self, root_domain: str) -> BusinessProfileRecord | None:
-        """Retrieve a BusinessProfile by normalized root_domain."""
+    def get_by_domain(
+        self,
+        root_domain: str,
+        *,
+        project_id: str | None = None,
+    ) -> BusinessProfileRecord | None:
+        """Retrieve a BusinessProfile by normalized root_domain (optionally scoped to project_id)."""
         normalized_domain = _normalize_domain(root_domain)
         with self._lock, self._db.session_scope() as session:
-            row = session.scalar(
-                select(BusinessProfileModel).where(
-                    BusinessProfileModel.root_domain == normalized_domain
-                )
+            stmt = select(BusinessProfileModel).where(
+                BusinessProfileModel.root_domain == normalized_domain
             )
+            if project_id is not None:
+                stmt = stmt.where(BusinessProfileModel.project_id == project_id)
+            else:
+                stmt = stmt.order_by(BusinessProfileModel.updated_at.desc())
+            row = session.scalar(stmt)
             if row is None:
                 return None
             return self._row_to_record(row)
 
-    def list_profiles(self, *, limit: int = 50) -> list[BusinessProfileRecord]:
+    def list_profiles(
+        self,
+        *,
+        project_id: str | None = None,
+        limit: int = 50,
+    ) -> list[BusinessProfileRecord]:
         """List saved business profiles ordered most recently updated first."""
         with self._lock, self._db.session_scope() as session:
+            stmt = select(BusinessProfileModel)
+            if project_id is not None:
+                stmt = stmt.where(BusinessProfileModel.project_id == project_id)
             rows = session.scalars(
-                select(BusinessProfileModel)
-                .order_by(BusinessProfileModel.updated_at.desc())
-                .limit(limit)
+                stmt.order_by(BusinessProfileModel.updated_at.desc()).limit(limit)
             ).all()
             return [self._row_to_record(row) for row in rows]
 
@@ -197,6 +219,7 @@ class BusinessProfileStore:
                     WebsiteAnalysisSummaryItem(
                         analysis_id=row.analysis_id,
                         task_id=row.task_id,
+                        project_id=row.project_id,
                         crawl_id=row.crawl_id,
                         business_profile_id=row.business_profile_id,
                         analysis_scope=scope,
@@ -217,6 +240,7 @@ class BusinessProfileStore:
     def _row_to_record(row: BusinessProfileModel) -> BusinessProfileRecord:
         return BusinessProfileRecord(
             profile_id=row.profile_id,
+            project_id=row.project_id,
             root_domain=row.root_domain,
             canonical_url=row.canonical_url,
             company_name=row.company_name,

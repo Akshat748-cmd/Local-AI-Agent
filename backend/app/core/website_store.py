@@ -49,6 +49,7 @@ class WebsiteAnalysisStore:
         task_id: str,
         extracted: WebFetchResult,
         outcome: WebsiteAnalysisOutcome,
+        project_id: str | None = None,
         crawl_id: str | None = None,
         business_profile_id: str | None = None,
         analysis_scope: AnalysisScope = "single_page",
@@ -69,6 +70,7 @@ class WebsiteAnalysisStore:
             row = WebsiteAnalysisModel(
                 analysis_id=analysis_id,
                 task_id=task_id,
+                project_id=project_id,
                 crawl_id=crawl_id,
                 business_profile_id=business_profile_id,
                 analysis_scope=analysis_scope,
@@ -91,6 +93,7 @@ class WebsiteAnalysisStore:
         return WebsiteAnalysisReport(
             analysis_id=analysis_id,
             task_id=task_id,
+            project_id=project_id,
             crawl_id=crawl_id,
             business_profile_id=business_profile_id,
             analysis_scope=analysis_scope,
@@ -109,13 +112,19 @@ class WebsiteAnalysisStore:
             created_at=now,
         )
 
-    def list_analyses(self, *, limit: int = 50) -> list[WebsiteAnalysisSummaryItem]:
+    def list_analyses(
+        self,
+        *,
+        project_id: str | None = None,
+        limit: int = 50,
+    ) -> list[WebsiteAnalysisSummaryItem]:
         """List saved Website Intelligence analyses newest-first."""
         with self._lock, self._db.session_scope() as session:
+            stmt = select(WebsiteAnalysisModel)
+            if project_id is not None:
+                stmt = stmt.where(WebsiteAnalysisModel.project_id == project_id)
             rows = session.scalars(
-                select(WebsiteAnalysisModel)
-                .order_by(WebsiteAnalysisModel.created_at.desc())
-                .limit(limit)
+                stmt.order_by(WebsiteAnalysisModel.created_at.desc()).limit(limit)
             ).all()
             items: list[WebsiteAnalysisSummaryItem] = []
             for row in rows:
@@ -137,6 +146,7 @@ class WebsiteAnalysisStore:
                     WebsiteAnalysisSummaryItem(
                         analysis_id=row.analysis_id,
                         task_id=row.task_id,
+                        project_id=row.project_id,
                         crawl_id=row.crawl_id,
                         business_profile_id=row.business_profile_id,
                         analysis_scope=scope,
@@ -179,6 +189,7 @@ class WebsiteAnalysisStore:
         task_id: str,
         seed_url: str,
         root_domain: str,
+        project_id: str | None = None,
         max_pages: int = 10,
         max_depth: int = 2,
         use_sitemap: bool = True,
@@ -191,6 +202,7 @@ class WebsiteAnalysisStore:
             row = CrawlSessionModel(
                 crawl_id=crawl_id,
                 task_id=task_id,
+                project_id=project_id,
                 seed_url=seed_url[:2048],
                 root_domain=root_domain.strip().lower()[:255],
                 status=status,
@@ -263,14 +275,17 @@ class WebsiteAnalysisStore:
         self,
         *,
         task_id: str | None = None,
+        project_id: str | None = None,
         root_domain: str | None = None,
         limit: int = 50,
     ) -> list[CrawlSessionRecord]:
-        """List CrawlSession records newest-first with optional task or domain filters."""
+        """List CrawlSession records newest-first with optional task, project, or domain filters."""
         with self._lock, self._db.session_scope() as session:
             stmt = select(CrawlSessionModel)
             if task_id is not None:
                 stmt = stmt.where(CrawlSessionModel.task_id == task_id)
+            if project_id is not None:
+                stmt = stmt.where(CrawlSessionModel.project_id == project_id)
             if root_domain is not None:
                 stmt = stmt.where(
                     CrawlSessionModel.root_domain == root_domain.strip().lower()
@@ -418,6 +433,7 @@ class WebsiteAnalysisStore:
         return WebsiteAnalysisReport(
             analysis_id=row.analysis_id,
             task_id=row.task_id,
+            project_id=row.project_id,
             crawl_id=row.crawl_id,
             business_profile_id=row.business_profile_id,
             analysis_scope=scope,
@@ -442,6 +458,7 @@ class WebsiteAnalysisStore:
         return CrawlSessionRecord(
             crawl_id=row.crawl_id,
             task_id=row.task_id,
+            project_id=row.project_id,
             seed_url=row.seed_url,
             root_domain=row.root_domain,
             status=status,
