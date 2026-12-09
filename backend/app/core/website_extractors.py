@@ -3,7 +3,7 @@
 import json
 import re
 from typing import Any
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import parse_qs, unquote, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup
 
@@ -257,6 +257,114 @@ def classify_social_platform(url: str) -> SocialPlatform | None:
             if host == dom or host.endswith(f".{dom}"):
                 return platform
     return None
+
+
+def canonicalize_social_profile_url(
+    raw_url: str,
+    *,
+    base_url: str | None = None,
+) -> tuple[SocialPlatform, str] | None:
+    """Canonicalize a social URL and drop share/content/video links.
+
+    Returns ``(platform, normalized_url)`` for profile/channel/page URLs, or ``None``.
+    """
+    try:
+        parsed_raw = urlsplit(raw_url.strip())
+    except ValueError:
+        return None
+
+    raw_host = (parsed_raw.hostname or "").strip().lower()
+    if raw_host.startswith("www."):
+        raw_host = raw_host[4:]
+    elif raw_host.startswith("m."):
+        raw_host = raw_host[2:]
+
+    # Reject WhatsApp share links containing text= query
+    if raw_host in {"wa.me", "api.whatsapp.com", "whatsapp.com"}:
+        if "text" in parse_qs(parsed_raw.query):
+            return None
+        return None
+
+    try:
+        canon = canonicalize_url(raw_url, base_url=base_url)
+    except UrlScopeError:
+        return None
+
+    platform = classify_social_platform(canon)
+    if platform is None:
+        return None
+
+    parsed = urlsplit(canon)
+    try:
+        host = normalize_hostname(parsed.hostname or "")
+    except UrlScopeError:
+        return None
+
+    for prefix in ("www.", "m.", "mobile."):
+        if host.startswith(prefix):
+            host = host[len(prefix) :]
+            break
+
+    if host == "twitter.com":
+        host = "x.com"
+
+    # Drop shorteners and bare root URLs without a profile/page path
+    if host in {"youtu.be", "pin.it"}:
+        return None
+
+    path_clean = parsed.path.rstrip("/")
+    if not path_clean:
+        return None
+
+    path_low = path_clean.lower()
+
+    if platform == "youtube":
+        if (
+            path_low == "/watch"
+            or path_low.startswith("/watch/")
+            or path_low == "/embed"
+            or path_low.startswith("/embed/")
+            or path_low == "/shorts"
+            or path_low.startswith("/shorts/")
+        ):
+            return None
+    elif platform == "facebook":
+        if (
+            path_low.startswith("/sharer")
+            or path_low.startswith("/share")
+            or path_low.startswith("/photo")
+            or "/posts/" in path_low
+            or path_low.endswith("/posts")
+            or "/events/" in path_low
+            or path_low == "/events"
+        ):
+            return None
+    elif platform == "x_twitter":
+        if (
+            path_low.startswith("/intent/")
+            or path_low == "/intent"
+            or path_low.startswith("/share")
+            or "/status/" in path_low
+        ):
+            return None
+    elif platform == "linkedin":
+        if (
+            path_low.startswith("/sharearticle")
+            or path_low.startswith("/feed/")
+            or path_low == "/feed"
+            or path_low.startswith("/posts/")
+            or "/posts/" in path_low
+        ):
+            return None
+    elif platform == "instagram":
+        if path_low.startswith("/p/") or path_low.startswith("/reel/"):
+            return None
+    elif platform == "pinterest":
+        if path_low.startswith("/pin/"):
+            return None
+
+    normalized = urlunsplit((parsed.scheme.lower(), host, path_clean, "", ""))
+    return platform, normalized
 
 
 def _normalize_phone_key(phone: str) -> str:
@@ -598,13 +706,10 @@ def _extract_social_profiles(
     def _add(raw_url: str, method: str, detail: str) -> None:
         if len(profiles) >= MAX_SOCIAL_PROFILES:
             return
-        try:
-            canon = canonicalize_url(raw_url, base_url=source_url)
-        except UrlScopeError:
+        normalized = canonicalize_social_profile_url(raw_url, base_url=source_url)
+        if normalized is None:
             return
-        platform = classify_social_platform(canon)
-        if platform is None:
-            return
+        platform, canon = normalized
         if canon in seen_urls:
             return
         seen_urls.add(canon)

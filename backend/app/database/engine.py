@@ -17,7 +17,7 @@ from app.database.models import Base, SchemaMigrationModel
 
 logger = get_logger(__name__)
 
-CURRENT_SCHEMA_VERSION = 5
+CURRENT_SCHEMA_VERSION = 6
 
 
 class DatabaseManager:
@@ -103,12 +103,14 @@ class DatabaseManager:
                 self._migrate_website_analyses_v3(session)
                 self._migrate_projects_v4(session)
                 self._migrate_crawls_v5(session)
+                self._migrate_fast_crawler_v6(session)
                 migrations = [
                     (1, "initial_sqlite_persistence_schema"),
                     (2, "website_intelligence_reports_schema"),
                     (3, "website_intelligence_crawler_and_profiles_schema"),
                     (4, "projects_and_project_scoping_schema"),
                     (5, "multi_page_crawler_and_fts_schema"),
+                    (6, "fast_concurrent_incremental_crawler_schema"),
                 ]
                 for ver, mig_name in migrations:
                     existing = session.scalar(
@@ -438,6 +440,60 @@ class DatabaseManager:
             logger.warning(
                 "SQLite FTS5 unavailable; continuing without crawled_pages_fts",
                 extra={"error": str(exc)},
+            )
+
+    @staticmethod
+    def _migrate_fast_crawler_v6(session: Session) -> None:
+        """Idempotently add own-site mode, crawl timings/concurrency, and incremental HTTP cache columns."""
+        proj_cols = {
+            str(row[1])
+            for row in session.execute(text("PRAGMA table_info(projects)")).all()
+        }
+        if "is_own_site" not in proj_cols:
+            session.execute(
+                text(
+                    "ALTER TABLE projects ADD COLUMN is_own_site BOOLEAN NOT NULL DEFAULT 0"
+                )
+            )
+
+        cs_cols = {
+            str(row[1])
+            for row in session.execute(text("PRAGMA table_info(crawl_sessions)")).all()
+        }
+        if "crawl_mode" not in cs_cols:
+            session.execute(
+                text(
+                    "ALTER TABLE crawl_sessions ADD COLUMN crawl_mode VARCHAR(32) NOT NULL DEFAULT 'full'"
+                )
+            )
+        if "current_concurrency" not in cs_cols:
+            session.execute(
+                text(
+                    "ALTER TABLE crawl_sessions ADD COLUMN current_concurrency INTEGER NOT NULL DEFAULT 1"
+                )
+            )
+        if "pages_unchanged" not in cs_cols:
+            session.execute(
+                text(
+                    "ALTER TABLE crawl_sessions ADD COLUMN pages_unchanged INTEGER NOT NULL DEFAULT 0"
+                )
+            )
+        if "timings_json" not in cs_cols:
+            session.execute(text("ALTER TABLE crawl_sessions ADD COLUMN timings_json TEXT"))
+
+        cp_cols = {
+            str(row[1])
+            for row in session.execute(text("PRAGMA table_info(crawled_pages)")).all()
+        }
+        if "etag" not in cp_cols:
+            session.execute(text("ALTER TABLE crawled_pages ADD COLUMN etag VARCHAR(512)"))
+        if "last_modified" not in cp_cols:
+            session.execute(
+                text("ALTER TABLE crawled_pages ADD COLUMN last_modified VARCHAR(512)")
+            )
+        if "sitemap_lastmod" not in cp_cols:
+            session.execute(
+                text("ALTER TABLE crawled_pages ADD COLUMN sitemap_lastmod VARCHAR(128)")
             )
 
     @contextmanager

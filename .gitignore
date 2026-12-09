@@ -23,5 +23,8 @@ frontend/next-env.d.ts
 data/*
 data/*.db
 data/backups/
+data/logs/
 data/notes/
+data/run/
+data/test-screenshots/
 !data/.gitkeep

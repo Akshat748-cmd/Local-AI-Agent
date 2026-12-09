@@ -1,11 +1,14 @@
 """SSRF-protected website analyzer tool (web.fetch_page)."""
 
-from collections.abc import Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import ipaddress
 import re
 import socket
+from threading import RLock
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -94,9 +97,11 @@ class WebFetchHttpError(WebFetchError):
         *,
         status_code: int | None = None,
         uncertain: bool = False,
+        retry_after_seconds: float | None = None,
     ) -> None:
         super().__init__(message, uncertain=uncertain)
         self.status_code = status_code
+        self.retry_after_seconds = retry_after_seconds
 
 
 class WebFetchArgs(BaseModel):
@@ -362,10 +367,18 @@ def extract_html_content(
     final_url: str,
     http_status: int,
     max_readable_chars: int = 20000,
-) -> WebFetchResult:
+    _collect_crawl_meta: bool = False,
+) -> WebFetchResult | tuple[WebFetchResult, str | None, list[WebLinkInfo]]:
     """Safely extract structured metadata and readable text from HTML bytes."""
     decoded = html_bytes.decode("utf-8", errors="replace")
     soup = BeautifulSoup(decoded, "lxml")
+
+    language: str | None = None
+    if _collect_crawl_meta:
+        html_tag = soup.find("html")
+        raw_lang = html_tag.get("lang") if html_tag is not None else None
+        if isinstance(raw_lang, str) and raw_lang.strip():
+            language = raw_lang.strip()[:32]
 
     # Detect raw script/link technology hints and JSON-LD before decomposing script tags.
     tech_indicators = _detect_html_tech_indicators(soup)
@@ -451,9 +464,11 @@ def extract_html_content(
     except UrlScopeError:
         scope_policy = None
     navigation_links: list[WebLinkInfo] = []
+    chrome_links: list[WebLinkInfo] = []
     internal_links: list[WebLinkInfo] = []
     external_links: list[WebLinkInfo] = []
     seen_nav: set[str] = set()
+    seen_chrome: set[str] = set()
     seen_internal: set[str] = set()
     seen_external: set[str] = set()
 
@@ -471,6 +486,7 @@ def extract_html_content(
         link_url = resolved_href[:2048]
         link_text = " ".join(anchor.get_text(" ", strip=True).split())[:150] or link_url
         in_nav = anchor.find_parent(["nav", "header"]) is not None
+        in_chrome = in_nav or (anchor.find_parent("footer") is not None) if _collect_crawl_meta else False
         link_obj = WebLinkInfo(text=link_text, url=link_url)
 
         if in_nav and link_url not in seen_nav and len(navigation_links) < 40:
@@ -486,6 +502,9 @@ def extract_html_content(
         except UrlScopeError:
             is_internal = False
         if is_internal:
+            if _collect_crawl_meta and in_chrome and link_url not in seen_chrome:
+                seen_chrome.add(link_url)
+                chrome_links.append(link_obj)
             if link_url not in seen_internal and len(internal_links) < 50:
                 seen_internal.add(link_url)
                 internal_links.append(link_obj)
@@ -528,7 +547,7 @@ def extract_html_content(
         pre_extracted_json_ld=pre_json_ld,
     )
 
-    return WebFetchResult(
+    result = WebFetchResult(
         requested_url=requested_url,
         final_url=final_url,
         http_status=http_status,
@@ -551,6 +570,9 @@ def extract_html_content(
         extracted_at=datetime.now(timezone.utc),
         content_length=len(html_bytes),
     )
+    if _collect_crawl_meta:
+        return result, language, chrome_links
+    return result
 
 
 def _truncate_utf8_bytes(text: str, max_bytes: int) -> str:
@@ -569,36 +591,54 @@ def extract_html_crawl_bundle(
     http_status: int,
     max_readable_chars: int = 102_400,
     max_page_text_bytes: int = 102_400,
-) -> tuple[WebFetchResult, str, str | None]:
-    """Extract WebFetchResult plus 100 KB-capped page_text and HTML lang attribute."""
-    decoded = html_bytes.decode("utf-8", errors="replace")
-    lang_soup = BeautifulSoup(decoded, "lxml")
-    html_tag = lang_soup.find("html")
-    raw_lang = html_tag.get("lang") if html_tag is not None else None
-    language: str | None = None
-    if isinstance(raw_lang, str) and raw_lang.strip():
-        language = raw_lang.strip()[:32]
-
-    result = extract_html_content(
+) -> tuple[WebFetchResult, str, str | None, list[WebLinkInfo]]:
+    """Extract WebFetchResult, 100 KB-capped page_text, HTML lang, and nav/header/footer links in a single parse."""
+    extracted = extract_html_content(
         html_bytes,
         requested_url=requested_url,
         final_url=final_url,
         http_status=http_status,
         max_readable_chars=max_readable_chars,
+        _collect_crawl_meta=True,
     )
+    assert isinstance(extracted, tuple)
+    result, language, chrome_links = extracted
     page_text = _truncate_utf8_bytes(result.readable_text, max_page_text_bytes)
-    return result, page_text, language
+    return result, page_text, language, chrome_links
+
+
+def _parse_retry_after(raw_header: str | None, *, max_seconds: float = 30.0) -> float | None:
+    """Parse HTTP Retry-After header (seconds or HTTP date) capped at max_seconds."""
+    if not raw_header or not raw_header.strip():
+        return None
+    cleaned = raw_header.strip()
+    try:
+        secs = float(cleaned)
+        return max(0.0, min(secs, max_seconds))
+    except ValueError:
+        pass
+    try:
+        target = parsedate_to_datetime(cleaned)
+        if target.tzinfo is None:
+            target = target.replace(tzinfo=timezone.utc)
+        delta = (target - datetime.now(timezone.utc)).total_seconds()
+        return max(0.0, min(delta, max_seconds))
+    except (TypeError, ValueError):
+        return None
 
 
 @dataclass(frozen=True)
 class RawFetchResult:
-    """Raw HTTP response bytes returned by WebPageFetcher.fetch_raw."""
+    """Raw HTTP response bytes and caching validators returned by WebPageFetcher.fetch_raw."""
 
     requested_url: str
     final_url: str
     http_status: int
     media_type: str
     body_bytes: bytes
+    etag: str | None = None
+    last_modified: str | None = None
+    not_modified: bool = False
 
 
 class _SSRFPinnedNetworkBackend(AnyIOBackend):
@@ -643,15 +683,29 @@ class _SSRFPinnedNetworkBackend(AnyIOBackend):
 class _SafePinnedTransport(httpx.AsyncHTTPTransport):
     """HTTPX async transport enforcing pinned public-IP TCP connections and verify=True."""
 
-    def __init__(self, dns_resolver: DnsResolver) -> None:
+    def __init__(
+        self,
+        dns_resolver: DnsResolver,
+        *,
+        max_connections: int = 10,
+        max_keepalive_connections: int = 5,
+    ) -> None:
         super().__init__(verify=True, trust_env=False)
         ssl_context = httpx.create_ssl_context(verify=True, trust_env=False)
         self._pool = httpcore.AsyncConnectionPool(
             ssl_context=ssl_context,
-            max_connections=10,
-            max_keepalive_connections=5,
+            max_connections=max(1, max_connections),
+            max_keepalive_connections=max(1, max_keepalive_connections),
             network_backend=_SSRFPinnedNetworkBackend(dns_resolver),
         )
+
+
+@dataclass
+class CrawlHttpSession:
+    """Per-crawl shared keep-alive HTTPX client paired with a validated DNS pin cache."""
+
+    client: httpx.AsyncClient
+    dns_resolver: DnsResolver
 
 
 class WebPageFetcher:
@@ -678,35 +732,90 @@ class WebPageFetcher:
         self._dns_resolver = dns_resolver
         self._transport = transport
 
-    async def fetch_raw(
+    @asynccontextmanager
+    async def open_crawl_session(
         self,
-        url: str,
         *,
-        allowed_content_types: frozenset[str] | None = ALLOWED_CONTENT_TYPES,
-        accept_header: str = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
-    ) -> RawFetchResult:
-        """Fetch raw bytes from a public HTTP/HTTPS URL with strict SSRF and size guards."""
-        current_url = validate_public_url(url, dns_resolver=self._dns_resolver)
+        max_connections: int = 8,
+    ) -> AsyncIterator[CrawlHttpSession]:
+        """Open one keep-alive AsyncClient + per-crawl validated DNS cache shared by all workers."""
+        cache_lock = RLock()
+        dns_cache: dict[tuple[str, int], list[str]] = {}
+        base_resolver = self._dns_resolver
+
+        def _cached_dns_resolver(host: str, port: int) -> list[str]:
+            key = (host.strip().rstrip(".").lower(), port)
+            with cache_lock:
+                cached = dns_cache.get(key)
+                if cached is not None:
+                    return list(cached)
+            ips = resolve_and_validate_host_ips(
+                key[0],
+                port,
+                dns_resolver=base_resolver,
+            )
+            with cache_lock:
+                dns_cache[key] = list(ips)
+            return list(ips)
+
+        limit = max(1, max_connections)
         timeout = httpx.Timeout(
             timeout=self._read_timeout,
             connect=self._connect_timeout,
         )
         headers: dict[str, Any] = {
             "User-Agent": self.USER_AGENT,
-            "Accept": accept_header,
+            "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+            "Accept-Encoding": "gzip, deflate, br",
         }
-        active_transport = self._transport or _SafePinnedTransport(self._dns_resolver)
-
+        active_transport = self._transport or _SafePinnedTransport(
+            _cached_dns_resolver,
+            max_connections=limit,
+            max_keepalive_connections=limit,
+        )
         async with httpx.AsyncClient(
             timeout=timeout,
             follow_redirects=False,
             headers=headers,
+            limits=httpx.Limits(
+                max_connections=limit,
+                max_keepalive_connections=limit,
+            ),
             trust_env=False,
             transport=active_transport,
         ) as client:
+            yield CrawlHttpSession(client=client, dns_resolver=_cached_dns_resolver)
+
+    async def fetch_raw(
+        self,
+        url: str,
+        *,
+        allowed_content_types: frozenset[str] | None = ALLOWED_CONTENT_TYPES,
+        accept_header: str = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+        client: httpx.AsyncClient | None = None,
+        dns_resolver: DnsResolver | None = None,
+        if_none_match: str | None = None,
+        if_modified_since: str | None = None,
+    ) -> RawFetchResult:
+        """Fetch raw bytes from a public HTTP/HTTPS URL with strict SSRF and size guards."""
+        active_resolver = dns_resolver or self._dns_resolver
+        current_url = validate_public_url(url, dns_resolver=active_resolver)
+
+        request_headers: dict[str, str] = {"Accept": accept_header}
+        if if_none_match:
+            request_headers["If-None-Match"] = if_none_match
+        if if_modified_since:
+            request_headers["If-Modified-Since"] = if_modified_since
+
+        async def _execute_with_client(active_client: httpx.AsyncClient) -> RawFetchResult:
+            nonlocal current_url
             for redirect_count in range(self._max_redirects + 1):
                 try:
-                    async with client.stream("GET", current_url) as response:
+                    async with active_client.stream(
+                        "GET",
+                        current_url,
+                        headers=request_headers,
+                    ) as response:
                         if response.status_code in _REDIRECT_STATUSES:
                             if redirect_count >= self._max_redirects:
                                 raise WebFetchSecurityError(
@@ -721,14 +830,28 @@ class WebPageFetcher:
                             next_url = urljoin(current_url, location.strip())
                             current_url = validate_public_url(
                                 next_url,
-                                dns_resolver=self._dns_resolver,
+                                dns_resolver=active_resolver,
                             )
                             continue
 
+                        if response.status_code == 304:
+                            return RawFetchResult(
+                                requested_url=url,
+                                final_url=str(response.url) if response.url else current_url,
+                                http_status=304,
+                                media_type="text/html",
+                                body_bytes=b"",
+                                etag=response.headers.get("etag"),
+                                last_modified=response.headers.get("last-modified"),
+                                not_modified=True,
+                            )
+
                         if response.status_code >= 400:
+                            retry_after = _parse_retry_after(response.headers.get("retry-after"))
                             raise WebFetchHttpError(
                                 f"Website returned HTTP {response.status_code}.",
                                 status_code=response.status_code,
+                                retry_after_seconds=retry_after,
                             )
 
                         content_type_raw = response.headers.get("content-type", "")
@@ -768,6 +891,9 @@ class WebPageFetcher:
                             http_status=response.status_code,
                             media_type=media_type,
                             body_bytes=b"".join(chunks),
+                            etag=response.headers.get("etag"),
+                            last_modified=response.headers.get("last-modified"),
+                            not_modified=False,
                         )
                 except WebFetchError:
                     raise
@@ -778,7 +904,30 @@ class WebPageFetcher:
                         f"Network error while fetching '{current_url}'."
                     ) from exc
 
-        raise WebFetchSecurityError("Redirect resolution terminated unexpectedly.")
+            raise WebFetchSecurityError("Redirect resolution terminated unexpectedly.")
+
+        if client is not None:
+            return await _execute_with_client(client)
+
+        timeout = httpx.Timeout(
+            timeout=self._read_timeout,
+            connect=self._connect_timeout,
+        )
+        headers: dict[str, Any] = {
+            "User-Agent": self.USER_AGENT,
+            "Accept": accept_header,
+            "Accept-Encoding": "gzip, deflate, br",
+        }
+        active_transport = self._transport or _SafePinnedTransport(active_resolver)
+
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            follow_redirects=False,
+            headers=headers,
+            trust_env=False,
+            transport=active_transport,
+        ) as owned_client:
+            return await _execute_with_client(owned_client)
 
     async def fetch(self, args: WebFetchArgs) -> WebFetchResult:
         """Fetch and analyze a public HTML page with strict SSRF and size guards."""
@@ -786,10 +935,12 @@ class WebPageFetcher:
             args.url,
             allowed_content_types=ALLOWED_CONTENT_TYPES,
         )
-        return extract_html_content(
+        res = extract_html_content(
             raw.body_bytes,
             requested_url=raw.requested_url,
             final_url=raw.final_url,
             http_status=raw.http_status,
             max_readable_chars=self._max_readable_chars,
         )
+        assert isinstance(res, WebFetchResult)
+        return res

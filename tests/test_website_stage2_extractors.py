@@ -331,3 +331,46 @@ def test_existing_ssrf_and_fetch_protections_remain_intact() -> None:
     assert res.structured_intelligence is not None
     assert len(res.structured_intelligence.brand_assets) == 2
     assert len(res.structured_intelligence.social_profiles) == 1
+
+
+def test_social_canonicalization_and_share_link_filtering() -> None:
+    html = """
+    <html><body>
+      <a href="https://twitter.com/AppicSoftwares?ref=nav">Twitter</a>
+      <a href="https://www.x.com/AppicSoftwares/">X Duplicate</a>
+      <a href="https://m.facebook.com/AcmeBrand/">Mobile FB</a>
+      <a href="https://www.facebook.com/AcmeBrand">Desktop FB Duplicate</a>
+      <a href="https://www.youtube.com/@AcmeChannel">YT Channel</a>
+      <a href="https://www.youtube.com/watch?v=dQw4w9WgXcQ">YT Video</a>
+      <a href="https://www.youtube.com/embed/abc123">YT Embed</a>
+      <a href="https://www.youtube.com/shorts/xyz789">YT Shorts</a>
+      <a href="https://youtu.be/abc123">YT Shortener</a>
+      <a href="https://www.facebook.com/sharer/sharer.php?u=https://example.com">FB Share</a>
+      <a href="https://twitter.com/intent/tweet?text=hello">X Intent</a>
+      <a href="https://x.com/AcmeBrand/status/12345">X Status</a>
+      <a href="https://www.linkedin.com/shareArticle?url=https://example.com">LI Share</a>
+      <a href="https://www.linkedin.com/company/acme-brand/">LI Profile</a>
+      <a href="https://www.instagram.com/p/C123456/">IG Post</a>
+      <a href="https://www.instagram.com/reel/R999/">IG Reel</a>
+      <a href="https://www.instagram.com/acmebrand">IG Profile</a>
+      <a href="https://www.pinterest.com/pin/12345/">Pin Item</a>
+      <a href="https://www.pinterest.com/acmebrand/">Pin Profile</a>
+      <a href="https://wa.me/15551234567?text=Hi%20there">WA Share</a>
+    </body></html>
+    """
+    res = extract_html_content(
+        html.encode("utf-8"),
+        requested_url="https://example.com/",
+        final_url="https://example.com/",
+        http_status=200,
+    )
+    assert res.structured_intelligence is not None
+    urls = [s.url for s in res.structured_intelligence.social_profiles]
+    assert urls == [
+        "https://x.com/AppicSoftwares",
+        "https://facebook.com/AcmeBrand",
+        "https://youtube.com/@AcmeChannel",
+        "https://linkedin.com/company/acme-brand",
+        "https://instagram.com/acmebrand",
+        "https://pinterest.com/acmebrand",
+    ]

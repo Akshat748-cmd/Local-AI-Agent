@@ -11,8 +11,9 @@ from app.tools.web_fetch import WebFetchResult
 CrawlJobStatus = Literal[
     "queued", "running", "completed", "failed", "cancelled", "interrupted"
 ]
-CrawlPageStatus = Literal["success", "failed", "skipped", "duplicate"]
+CrawlPageStatus = Literal["success", "failed", "skipped", "duplicate", "unchanged"]
 CrawlDiscoverySource = Literal["seed", "sitemap", "link"]
+CrawlMode = Literal["full", "changed_only"]
 
 
 class CrawlStartRequest(BaseModel):
@@ -20,8 +21,9 @@ class CrawlStartRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    max_pages: int = Field(default=25, ge=1, le=50)
+    max_pages: int = Field(default=25, ge=1, le=500)
     max_depth: int = Field(default=3, ge=1, le=5)
+    mode: CrawlMode = "full"
 
 
 class SummaryContactItem(BaseModel):
@@ -74,6 +76,23 @@ class CrawlSiteSummary(BaseModel):
     social_profiles: list[SummarySocialItem] = Field(default_factory=list)
     important_pages: dict[str, list[ImportantPageItem]] = Field(default_factory=dict)
     logo_url: str | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class CrawlTimings(BaseModel):
+    """Timing and throughput telemetry collected during a crawl session."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    total_seconds: float = 0.0
+    wait_seconds: float = 0.0
+    fetch_seconds: float = 0.0
+    parse_seconds: float = 0.0
+    db_write_seconds: float = 0.0
+    pages_per_minute: float = 0.0
+    throttle_events: int = 0
+    http_429_count: int = 0
+    http_503_count: int = 0
 
 
 class CrawlSessionDetail(BaseModel):
@@ -88,14 +107,18 @@ class CrawlSessionDetail(BaseModel):
     status: str
     max_pages: int
     max_depth: int
+    crawl_mode: str = "full"
+    current_concurrency: int = 1
     use_sitemap: bool
     sitemap_found: bool
     urls_discovered: int
     pages_crawled: int
     pages_failed: int
     pages_skipped: int
+    pages_unchanged: int = 0
     total_bytes_fetched: int
     summary: CrawlSiteSummary | None = None
+    timings: CrawlTimings | None = None
     error: str | None = None
     started_at: datetime
     completed_at: datetime | None = None
@@ -165,4 +188,7 @@ class CrawlPageDetail(BaseModel):
     extracted_data: WebFetchResult | None = None
     seo_metrics: WebsiteSeoMetrics | None = None
     content_hash: str | None = None
+    etag: str | None = None
+    last_modified: str | None = None
+    sitemap_lastmod: str | None = None
     fetched_at: datetime

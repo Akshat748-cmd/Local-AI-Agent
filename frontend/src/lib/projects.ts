@@ -8,6 +8,7 @@ export interface ProjectRecord {
   website_url: string;
   root_domain: string;
   description: string | null;
+  is_own_site?: boolean;
   status: ProjectStatus;
   created_at: string;
   updated_at: string;
@@ -17,12 +18,14 @@ export interface ProjectCreateInput {
   name: string;
   website_url: string;
   description?: string | null;
+  is_own_site?: boolean;
 }
 
 export interface ProjectUpdateInput {
   name?: string;
   description?: string | null;
   status?: ProjectStatus;
+  is_own_site?: boolean;
 }
 
 export type ProjectFieldName = "name" | "website_url" | "description";
@@ -160,6 +163,7 @@ export async function createProject(
       name: input.name,
       website_url: input.website_url,
       description: input.description ?? null,
+      ...(input.is_own_site !== undefined ? { is_own_site: input.is_own_site } : {}),
     }),
     signal: AbortSignal.timeout(10000),
   });

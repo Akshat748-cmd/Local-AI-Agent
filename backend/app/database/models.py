@@ -415,6 +415,12 @@ class ProjectModel(Base):
     website_url: Mapped[str] = mapped_column(String(2048), nullable=False)
     root_domain: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_own_site: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="0",
+    )
     status: Mapped[str] = mapped_column(
         String(32),
         nullable=False,
@@ -554,14 +560,33 @@ class CrawlSessionModel(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     max_pages: Mapped[int] = mapped_column(Integer, nullable=False, default=10)
     max_depth: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+    crawl_mode: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="full",
+        server_default="full",
+    )
+    current_concurrency: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
     use_sitemap: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     sitemap_found: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     urls_discovered: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     pages_crawled: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     pages_failed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     pages_skipped: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    pages_unchanged: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
     total_bytes_fetched: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     summary_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    timings_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, index=True)
     completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
@@ -611,6 +636,9 @@ class CrawledPageModel(Base):
     extracted_data_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     seo_metrics_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     content_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    etag: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    last_modified: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    sitemap_lastmod: Mapped[str | None] = mapped_column(String(128), nullable=True)
     fetched_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
 
     crawl_session: Mapped[CrawlSessionModel] = relationship(back_populates="pages")

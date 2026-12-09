@@ -9,7 +9,7 @@ from app.core.logging import get_logger
 from app.core.project_store import ProjectStore
 from app.core.website_crawler import WebsiteCrawler
 from app.core.website_store import WebsiteAnalysisStore
-from app.schemas.crawls import CrawlSessionDetail
+from app.schemas.crawls import CrawlMode, CrawlSessionDetail
 
 logger = get_logger(__name__)
 
@@ -52,6 +52,7 @@ class CrawlManager:
         *,
         max_pages: int = 25,
         max_depth: int = 3,
+        mode: CrawlMode = "full",
     ) -> CrawlSessionDetail:
         """Validate project state, enforce one active crawl per project, and launch background task."""
         project = self._project_store.get_project(project_id)
@@ -79,6 +80,7 @@ class CrawlManager:
                     status_code=409,
                 )
 
+            initial_concurrency = 8 if getattr(project, "is_own_site", False) else 3
             created = self._website_store.create_crawl_session(
                 task_id=None,
                 project_id=project_id,
@@ -86,6 +88,8 @@ class CrawlManager:
                 root_domain=project.root_domain,
                 max_pages=max_pages,
                 max_depth=max_depth,
+                crawl_mode=mode,
+                current_concurrency=initial_concurrency,
                 use_sitemap=True,
                 status="queued",
             )
@@ -96,6 +100,7 @@ class CrawlManager:
                     project_id=project_id,
                     max_pages=max_pages,
                     max_depth=max_depth,
+                    mode=mode,
                     cancel_event=cancel_event,
                 )
             )
@@ -119,6 +124,7 @@ class CrawlManager:
         project_id: str,
         max_pages: int,
         max_depth: int,
+        mode: CrawlMode = "full",
         cancel_event: asyncio.Event,
     ) -> CrawlSessionDetail:
         try:
@@ -127,6 +133,7 @@ class CrawlManager:
                 project_id=project_id,
                 max_pages=max_pages,
                 max_depth=max_depth,
+                mode=mode,
                 cancel_event=cancel_event,
             )
         finally:

@@ -19,7 +19,11 @@ from app.core.planner import AgentPlanner
 from app.core.project_store import ProjectStore
 from app.core.task_manager import TaskManager
 from app.core.website_analyzer import WebsiteAnalyzerService
-from app.core.website_crawler import WebsiteCrawler
+from app.core.website_crawler import (
+    CRAWLER_MAX_RESPONSE_BYTES,
+    CRAWLER_READ_TIMEOUT_SECONDS,
+    WebsiteCrawler,
+)
 from app.core.website_store import WebsiteAnalysisStore
 from app.database.engine import DatabaseManager
 from app.llm import OllamaClient
@@ -131,10 +135,14 @@ def create_app(
     app.state.executor = resolved_executor
     resolved_website_store = WebsiteAnalysisStore(resolved_db)
     resolved_project_store = ProjectStore(resolved_db)
+    resolved_crawler_fetcher = web_fetcher or WebPageFetcher(
+        max_response_bytes=CRAWLER_MAX_RESPONSE_BYTES,
+        read_timeout_seconds=CRAWLER_READ_TIMEOUT_SECONDS,
+    )
     resolved_website_crawler = WebsiteCrawler(
         website_store=resolved_website_store,
         project_store=resolved_project_store,
-        web_fetcher=resolved_web_fetcher,
+        web_fetcher=resolved_crawler_fetcher,
     )
     resolved_crawl_manager = CrawlManager(
         website_store=resolved_website_store,

@@ -104,6 +104,7 @@ class ProjectCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     website_url: str = Field(..., min_length=1, max_length=2048)
     description: str | None = Field(default=None, max_length=2000)
+    is_own_site: bool = False
 
     @field_validator("name")
     @classmethod
@@ -130,6 +131,7 @@ class ProjectUpdate(BaseModel):
     name: str | None = Field(default=None, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
     status: ProjectStatus | None = None
+    is_own_site: bool | None = None
     website_url: Any = Field(default=None)
 
     @field_validator("name")
@@ -155,6 +157,7 @@ class ProjectRecord(BaseModel):
     website_url: str
     root_domain: str
     description: str | None = None
+    is_own_site: bool = False
     status: ProjectStatus
     created_at: datetime
     updated_at: datetime

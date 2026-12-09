@@ -71,6 +71,7 @@ class ProjectStore:
         name: str,
         website_url: str,
         description: str | None = None,
+        is_own_site: bool = False,
     ) -> ProjectRecord:
         """Create a new active project after URL validation and active-domain uniqueness check."""
         cleaned_name = name.strip()
@@ -109,6 +110,7 @@ class ProjectStore:
                     website_url=canonical_url[:2048],
                     root_domain=root_domain[:255],
                     description=cleaned_description,
+                    is_own_site=bool(is_own_site),
                     status="active",
                     created_at=now,
                     updated_at=now,
@@ -153,6 +155,7 @@ class ProjectStore:
         name: str | None = None,
         description: str | None | object = _UNSET,
         status: ProjectStatus | None = None,
+        is_own_site: bool | None = None,
     ) -> ProjectRecord:
         """Update name, description, or status on an existing project and bump updated_at."""
         now = datetime.now(timezone.utc)
@@ -191,6 +194,9 @@ class ProjectStore:
 
                 if status is not None:
                     row.status = status
+
+                if is_own_site is not None:
+                    row.is_own_site = bool(is_own_site)
 
                 row.updated_at = now
                 session.flush()
@@ -263,13 +269,19 @@ class ProjectStore:
                     status=row.status,  # type: ignore[arg-type]
                     max_pages=row.max_pages,
                     max_depth=row.max_depth,
+                    crawl_mode=getattr(row, "crawl_mode", "full"),
+                    current_concurrency=getattr(row, "current_concurrency", 1),
                     use_sitemap=row.use_sitemap,
                     sitemap_found=row.sitemap_found,
                     urls_discovered=row.urls_discovered,
                     pages_crawled=row.pages_crawled,
                     pages_failed=row.pages_failed,
                     pages_skipped=row.pages_skipped,
+                    pages_unchanged=getattr(row, "pages_unchanged", 0),
                     total_bytes_fetched=row.total_bytes_fetched,
+                    timings=json.loads(row.timings_json)
+                    if getattr(row, "timings_json", None)
+                    else None,
                     error=row.error,
                     started_at=row.started_at,
                     completed_at=row.completed_at,
@@ -351,6 +363,7 @@ class ProjectStore:
             website_url=row.website_url,
             root_domain=row.root_domain,
             description=row.description,
+            is_own_site=bool(getattr(row, "is_own_site", False)),
             status=project_status,
             created_at=row.created_at,
             updated_at=row.updated_at,

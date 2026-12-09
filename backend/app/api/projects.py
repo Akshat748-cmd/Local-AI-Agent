@@ -28,6 +28,7 @@ def create_project(payload: ProjectCreate, request: Request) -> ProjectRecord:
             name=payload.name,
             website_url=payload.website_url,
             description=payload.description,
+            is_own_site=payload.is_own_site,
         )
     except ProjectStoreError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
@@ -82,6 +83,7 @@ def update_project(
             name=payload.name,
             description=description_arg,
             status=payload.status,
+            is_own_site=payload.is_own_site,
         )
     except ProjectStoreError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc

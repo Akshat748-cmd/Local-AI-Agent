@@ -9,7 +9,26 @@ export type CrawlStatus =
   | "cancelled"
   | "interrupted";
 
-export type CrawlPageStatus = "success" | "failed" | "skipped" | "duplicate";
+export type CrawlPageStatus =
+  | "success"
+  | "failed"
+  | "skipped"
+  | "duplicate"
+  | "unchanged";
+
+export type CrawlMode = "full" | "changed_only";
+
+export interface CrawlTimings {
+  total_seconds: number;
+  wait_seconds: number;
+  fetch_seconds: number;
+  parse_seconds: number;
+  db_write_seconds: number;
+  pages_per_minute: number;
+  throttle_events: number;
+  http_429_count: number;
+  http_503_count: number;
+}
 
 export interface SummaryContactItem {
   value: string;
@@ -51,14 +70,18 @@ export interface CrawlSessionDetail {
   status: CrawlStatus | string;
   max_pages: number;
   max_depth: number;
+  crawl_mode?: CrawlMode | string;
+  current_concurrency?: number;
   use_sitemap: boolean;
   sitemap_found: boolean;
   urls_discovered: number;
   pages_crawled: number;
   pages_failed: number;
   pages_skipped: number;
+  pages_unchanged?: number;
   total_bytes_fetched: number;
   summary: CrawlSiteSummary | null;
+  timings?: CrawlTimings | null;
   error: string | null;
   started_at: string;
   completed_at: string | null;
@@ -158,7 +181,8 @@ async function parseCrawlError(
 export async function startProjectCrawl(
   projectId: string,
   maxPages: number,
-  maxDepth: number
+  maxDepth: number,
+  mode: CrawlMode = "full"
 ): Promise<CrawlSessionDetail> {
   const response = await fetch(
     `${API_BASE_URL}/api/projects/${encodeURIComponent(projectId)}/crawls`,
@@ -171,6 +195,7 @@ export async function startProjectCrawl(
       body: JSON.stringify({
         max_pages: maxPages,
         max_depth: maxDepth,
+        mode,
       }),
       signal: AbortSignal.timeout(10000),
     }

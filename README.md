@@ -41,6 +41,23 @@ Once prerequisites and environments are installed (see [INSTALLATION.md](INSTALL
 
 ---
 
+## Quick Start (macOS)
+
+1. Start Ollama, then launch the backend and frontend:
+   ```bash
+   ./start-agent.sh
+   ```
+   Optional flags:
+   - `./start-agent.sh --no-browser` — start services without opening a browser tab
+   - `./start-agent.sh --dev` — force Next.js dev mode (`npm run dev`)
+
+2. Stop both services cleanly:
+   ```bash
+   ./stop-agent.sh
+   ```
+
+---
+
 ## Manual Startup Commands
 
 ### Backend (Python 3.11 Virtual Environment)

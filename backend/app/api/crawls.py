@@ -44,6 +44,7 @@ async def start_project_crawl(
             project_id,
             max_pages=req.max_pages,
             max_depth=req.max_depth,
+            mode=req.mode,
         )
     except CrawlManagerError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
@@ -101,7 +102,7 @@ def list_project_crawl_pages(
     crawl_id: str,
     request: Request,
     page_status: CrawlPageStatus | None = Query(default=None, alias="status"),
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ) -> CrawlPageListResponse:
     """List crawled pages for a project's crawl session (omitting full page_text)."""

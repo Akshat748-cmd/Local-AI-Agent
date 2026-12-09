@@ -441,6 +441,11 @@ export function ProjectsWorkspace() {
                           >
                             {project.status}
                           </span>
+                          {project.is_own_site && (
+                            <span className="rounded-full border border-[#7047EB]/30 bg-[var(--accent-light)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent-bright)]">
+                              Own site
+                            </span>
+                          )}
                         </div>
                       )}
 

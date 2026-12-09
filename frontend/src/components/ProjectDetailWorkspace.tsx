@@ -26,15 +26,44 @@ import {
   listCrawlPages,
   listProjectCrawls,
   startProjectCrawl,
+  type CrawlMode,
   type CrawlPageDetail,
   type CrawlPageListItem,
   type CrawlPageStatus,
   type CrawlSessionDetail,
 } from "@/lib/crawls";
-import { getProject, type ProjectRecord } from "@/lib/projects";
+import { getProject, updateProject, type ProjectRecord } from "@/lib/projects";
 
 function isActiveCrawlStatus(status: string): boolean {
   return status === "queued" || status === "running";
+}
+
+function formatDurationSeconds(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "—";
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  const mins = Math.floor(seconds / 60);
+  const secs = Math.round(seconds % 60);
+  return `${mins}m ${secs}s`;
+}
+
+function computeLivePagesPerMinute(crawl: CrawlSessionDetail): number {
+  if (crawl.timings && crawl.timings.pages_per_minute > 0) {
+    return crawl.timings.pages_per_minute;
+  }
+  const processed = crawl.pages_crawled + (crawl.pages_unchanged ?? 0);
+  if (processed <= 0) return 0;
+  const startedMs = new Date(crawl.started_at).getTime();
+  if (Number.isNaN(startedMs)) return 0;
+  const endMs = crawl.completed_at
+    ? new Date(crawl.completed_at).getTime()
+    : Date.now();
+  const elapsedSec = Math.max(1, (endMs - startedMs) / 1000);
+  return (processed / elapsedSec) * 60;
+}
+
+function formatPlatformName(platform: string): string {
+  if (platform === "x_twitter") return "X / Twitter";
+  return platform;
 }
 
 function formatDateTime(iso: string | null): string {
@@ -54,6 +83,8 @@ function statusPillClasses(status: string): string {
     case "completed":
     case "success":
       return "border-[#22C55E]/25 bg-[#22C55E]/10 text-[#22C55E]";
+    case "unchanged":
+      return "border-[#38BDF8]/30 bg-[#38BDF8]/10 text-[#38BDF8]";
     case "running":
     case "queued":
       return "border-[#7047EB]/30 bg-[var(--accent-light)] text-[var(--accent-bright)]";
@@ -79,6 +110,8 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
 
   const [maxPages, setMaxPages] = useState(25);
   const [maxDepth, setMaxDepth] = useState(3);
+  const [crawlMode, setCrawlMode] = useState<CrawlMode>("full");
+  const [isUpdatingOwnSite, setIsUpdatingOwnSite] = useState(false);
 
   const [isLoading, setIsLoading] = useState(true);
   const [isStarting, setIsStarting] = useState(false);
@@ -97,7 +130,7 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
           projectId,
           crawlId,
           filter === "all" ? undefined : filter,
-          100,
+          500,
           0
         );
         setPages(res.pages);
@@ -194,12 +227,13 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
     setErrorMessage(null);
     setIsStarting(true);
     try {
-      const boundedPages = Math.min(50, Math.max(10, Number(maxPages) || 25));
+      const boundedPages = Math.min(500, Math.max(1, Number(maxPages) || 25));
       const boundedDepth = Math.min(5, Math.max(1, Number(maxDepth) || 3));
       const created = await startProjectCrawl(
         projectId,
         boundedPages,
-        boundedDepth
+        boundedDepth,
+        crawlMode
       );
       setCrawls((prev) => [created, ...prev]);
       setSelectedCrawl(created);
@@ -246,8 +280,35 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
     }
   }
 
+  async function handleToggleOwnSite(nextValue: boolean) {
+    if (!project) return;
+    setIsUpdatingOwnSite(true);
+    setErrorMessage(null);
+    try {
+      const updated = await updateProject(project.project_id, {
+        is_own_site: nextValue,
+      });
+      setProject(updated);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to update Own site setting."
+      );
+    } finally {
+      setIsUpdatingOwnSite(false);
+    }
+  }
+
   const activeCrawlRunning = crawls.some((c) => isActiveCrawlStatus(c.status));
   const summary = selectedCrawl?.summary ?? null;
+  const livePpm = selectedCrawl ? computeLivePagesPerMinute(selectedCrawl) : 0;
+  const remainingPages = selectedCrawl
+    ? Math.max(
+        0,
+        selectedCrawl.max_pages -
+          (selectedCrawl.pages_crawled + (selectedCrawl.pages_unchanged ?? 0))
+      )
+    : 0;
+  const etaSeconds = livePpm > 0 ? (remainingPages / livePpm) * 60 : null;
 
   return (
     <div className="mx-auto max-w-6xl space-y-6">
@@ -308,12 +369,37 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
 
       {/* Crawl Launch Form */}
       <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 shadow-[var(--card-shadow)]">
-        <h3 className="text-[15px] font-semibold text-[var(--text-primary)]">
-          Website Crawler
-        </h3>
-        <p className="mt-1 text-[12.5px] text-[var(--text-secondary)]">
-          Collects HTML pages, metadata, headings, contacts, social profiles, and SEO signals locally without calling the LLM.
-        </p>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h3 className="text-[15px] font-semibold text-[var(--text-primary)]">
+              Website Crawler
+            </h3>
+            <p className="mt-1 text-[12.5px] text-[var(--text-secondary)]">
+              Collects HTML pages, metadata, headings, contacts, social profiles, and SEO signals locally without calling the LLM.
+            </p>
+          </div>
+
+          {project && (
+            <label className="flex max-w-sm cursor-pointer items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3.5 py-2.5">
+              <input
+                id="project-own-site-toggle"
+                type="checkbox"
+                checked={Boolean(project.is_own_site)}
+                disabled={isUpdatingOwnSite || activeCrawlRunning}
+                onChange={(e) => void handleToggleOwnSite(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-[var(--border-strong)] accent-[#7047EB]"
+              />
+              <div>
+                <span className="block text-[12.5px] font-medium text-[var(--text-primary)]">
+                  Own site
+                </span>
+                <span className="block text-[11px] leading-snug text-[var(--text-secondary)]">
+                  Enable only for websites you own. It crawls faster and ignores crawl delays.
+                </span>
+              </div>
+            </label>
+          )}
+        </div>
 
         <form
           onSubmit={handleStartCrawl}
@@ -324,13 +410,13 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
               htmlFor="crawl-max-pages"
               className="block text-[12px] font-medium text-[var(--text-secondary)]"
             >
-              Max pages (10–50)
+              Max pages (1–500)
             </label>
             <input
               id="crawl-max-pages"
               type="number"
-              min={10}
-              max={50}
+              min={1}
+              max={500}
               value={maxPages}
               onChange={(e) => setMaxPages(Number(e.target.value))}
               className="mt-1.5 w-32 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 py-2 text-[13px] text-[var(--text-primary)] focus:border-[var(--accent-bright)] focus:outline-none"
@@ -355,6 +441,24 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
             />
           </div>
 
+          <div>
+            <label
+              htmlFor="crawl-mode-select"
+              className="block text-[12px] font-medium text-[var(--text-secondary)]"
+            >
+              Crawl mode
+            </label>
+            <select
+              id="crawl-mode-select"
+              value={crawlMode}
+              onChange={(e) => setCrawlMode(e.target.value as CrawlMode)}
+              className="mt-1.5 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 py-2 text-[13px] text-[var(--text-primary)] focus:border-[var(--accent-bright)] focus:outline-none"
+            >
+              <option value="full">Full</option>
+              <option value="changed_only">Changed pages only</option>
+            </select>
+          </div>
+
           <button
             type="submit"
             disabled={
@@ -377,6 +481,12 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
             )}
           </button>
         </form>
+
+        {maxPages > 50 && (
+          <p className="mt-3 rounded-[10px] border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-3 py-2 text-[12px] text-[#F59E0B]">
+            Large crawls can take several minutes
+          </p>
+        )}
       </section>
 
       {/* Live Progress Panel + History */}
@@ -418,7 +528,7 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
             </p>
           ) : (
             <div className="mt-4 space-y-4">
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
                 <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
                   <div className="text-[11px] text-[var(--text-secondary)]">
                     Pages crawled
@@ -433,6 +543,14 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
                   </div>
                   <div className="mt-1 text-[16px] font-semibold text-[var(--text-primary)]">
                     {selectedCrawl.urls_discovered}
+                  </div>
+                </div>
+                <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    Unchanged
+                  </div>
+                  <div className="mt-1 text-[16px] font-semibold text-[#38BDF8]">
+                    {selectedCrawl.pages_unchanged ?? 0}
                   </div>
                 </div>
                 <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
@@ -453,7 +571,44 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
                 </div>
               </div>
 
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 py-2">
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    Concurrency
+                  </div>
+                  <div className="mt-0.5 text-[14px] font-semibold text-[var(--text-primary)]">
+                    {selectedCrawl.current_concurrency ?? 1} workers
+                  </div>
+                </div>
+                <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 py-2">
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    Speed
+                  </div>
+                  <div className="mt-0.5 text-[14px] font-semibold text-[var(--text-primary)]">
+                    {livePpm > 0 ? `${livePpm.toFixed(1)} pages/min` : "—"}
+                  </div>
+                </div>
+                <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 py-2">
+                  <div className="text-[11px] text-[var(--text-secondary)]">
+                    ETA
+                  </div>
+                  <div className="mt-0.5 text-[14px] font-semibold text-[var(--text-primary)]">
+                    {isActiveCrawlStatus(selectedCrawl.status)
+                      ? etaSeconds !== null
+                        ? formatDurationSeconds(etaSeconds)
+                        : "Calculating..."
+                      : "Done"}
+                  </div>
+                </div>
+              </div>
+
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-[var(--text-secondary)]">
+                <span>
+                  Mode:{" "}
+                  {selectedCrawl.crawl_mode === "changed_only"
+                    ? "Changed pages only"
+                    : "Full"}
+                </span>
                 <span>Depth limit: {selectedCrawl.max_depth}</span>
                 <span>
                   Sitemap: {selectedCrawl.sitemap_found ? "Found" : "Not found"}
@@ -465,6 +620,59 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
                   </span>
                 )}
               </div>
+
+              {!isActiveCrawlStatus(selectedCrawl.status) && selectedCrawl.timings && (
+                <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
+                    Timings breakdown
+                  </div>
+                  <div className="mt-2 grid grid-cols-2 gap-2 text-[12px] sm:grid-cols-3 lg:grid-cols-6">
+                    <div>
+                      <span className="text-[var(--text-secondary)]">Total: </span>
+                      <span className="font-medium text-[var(--text-primary)]">
+                        {selectedCrawl.timings.total_seconds.toFixed(1)}s
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[var(--text-secondary)]">Speed: </span>
+                      <span className="font-medium text-[var(--text-primary)]">
+                        {selectedCrawl.timings.pages_per_minute.toFixed(1)}/min
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[var(--text-secondary)]">Fetch: </span>
+                      <span className="font-medium text-[var(--text-primary)]">
+                        {selectedCrawl.timings.fetch_seconds.toFixed(1)}s
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[var(--text-secondary)]">Parse: </span>
+                      <span className="font-medium text-[var(--text-primary)]">
+                        {selectedCrawl.timings.parse_seconds.toFixed(1)}s
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[var(--text-secondary)]">Wait: </span>
+                      <span className="font-medium text-[var(--text-primary)]">
+                        {selectedCrawl.timings.wait_seconds.toFixed(1)}s
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[var(--text-secondary)]">DB: </span>
+                      <span className="font-medium text-[var(--text-primary)]">
+                        {selectedCrawl.timings.db_write_seconds.toFixed(2)}s
+                      </span>
+                    </div>
+                  </div>
+                  {selectedCrawl.timings.throttle_events > 0 && (
+                    <p className="mt-1.5 text-[11.5px] text-[#F59E0B]">
+                      Throttles: {selectedCrawl.timings.throttle_events} (HTTP 429:{" "}
+                      {selectedCrawl.timings.http_429_count}, 503:{" "}
+                      {selectedCrawl.timings.http_503_count})
+                    </p>
+                  )}
+                </div>
+              )}
 
               {selectedCrawl.error && (
                 <p className="rounded-[10px] border border-[#EF4444]/30 bg-[#EF4444]/10 px-3 py-2 text-[12px] text-[#EF4444]">
@@ -633,7 +841,7 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
                   {summary.social_profiles.map((soc) => (
                     <li key={soc.url} className="break-all">
                       <span className="font-medium capitalize text-[var(--text-secondary)]">
-                        {soc.platform}:{" "}
+                        {formatPlatformName(soc.platform)}:{" "}
                       </span>
                       <a
                         href={soc.url}
@@ -685,7 +893,7 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
             </h3>
 
             <div className="inline-flex flex-wrap rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-0.5 text-[12px]">
-              {(["all", "success", "failed", "skipped", "duplicate"] as const).map(
+              {(["all", "success", "unchanged", "failed", "skipped", "duplicate"] as const).map(
                 (tab) => (
                   <button
                     key={tab}
@@ -876,7 +1084,7 @@ export function ProjectDetailWorkspace({ projectId }: { projectId: string }) {
                       ).map((s, idx) => (
                         <li key={idx} className="break-all text-[var(--text-primary)]">
                           <span className="capitalize text-[var(--text-secondary)]">
-                            {s.platform}:{" "}
+                            {formatPlatformName(s.platform)}:{" "}
                           </span>
                           {s.url}
                         </li>

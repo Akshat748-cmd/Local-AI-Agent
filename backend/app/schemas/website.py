@@ -43,6 +43,7 @@ PageFetchStatus = Literal[
     "failed",
     "skipped",
     "duplicate",
+    "unchanged",
     "COMPLETED",
     "FAILED",
     "SKIPPED",
@@ -304,14 +305,18 @@ class CrawlSessionRecord(BaseModel):
     status: CrawlSessionStatus
     max_pages: int
     max_depth: int
+    crawl_mode: str = "full"
+    current_concurrency: int = 1
     use_sitemap: bool
     sitemap_found: bool
     urls_discovered: int
     pages_crawled: int
     pages_failed: int
     pages_skipped: int
+    pages_unchanged: int = 0
     total_bytes_fetched: int
     summary: dict[str, Any] | None = None
+    timings: dict[str, Any] | None = None
     error: str | None = None
     started_at: datetime
     completed_at: datetime | None = None
@@ -341,6 +346,9 @@ class CrawledPageRecord(BaseModel):
     extracted_data: WebFetchResult | None = None
     seo_metrics: WebsiteSeoMetrics | None = None
     content_hash: str | None = None
+    etag: str | None = None
+    last_modified: str | None = None
+    sitemap_lastmod: str | None = None
     fetched_at: datetime
 
 
