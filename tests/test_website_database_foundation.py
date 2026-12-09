@@ -83,11 +83,11 @@ def _seed_task(db: DatabaseManager, task_id: str = "task-1") -> None:
         )
 
 
-def test_new_tables_created_and_schema_version_is_4(tmp_path: Path) -> None:
-    db_path = tmp_path / "fresh_v4.db"
+def test_new_tables_created_and_schema_version_is_5(tmp_path: Path) -> None:
+    db_path = tmp_path / "fresh_v5.db"
     db = DatabaseManager(db_path)
     try:
-        assert CURRENT_SCHEMA_VERSION == 4
+        assert CURRENT_SCHEMA_VERSION == 5
         with db.session_scope() as session:
             tables = {
                 row[0]
@@ -110,7 +110,7 @@ def test_new_tables_created_and_schema_version_is_4(tmp_path: Path) -> None:
                     select(SchemaMigrationModel).order_by(SchemaMigrationModel.version.asc())
                 ).all()
             ]
-            assert versions == [1, 2, 3, 4]
+            assert versions == [1, 2, 3, 4, 5]
     finally:
         db.dispose()
 
@@ -216,7 +216,7 @@ def test_v2_to_v3_migration_is_idempotent_and_preserves_existing_records(
                     select(SchemaMigrationModel).order_by(SchemaMigrationModel.version.asc())
                 ).all()
             ]
-            assert migrations == [1, 2, 3, 4]
+            assert migrations == [1, 2, 3, 4, 5]
 
         store = WebsiteAnalysisStore(db)
         reloaded = store.get_analysis("legacy-an-1")

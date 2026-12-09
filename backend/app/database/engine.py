@@ -17,7 +17,7 @@ from app.database.models import Base, SchemaMigrationModel
 
 logger = get_logger(__name__)
 
-CURRENT_SCHEMA_VERSION = 4
+CURRENT_SCHEMA_VERSION = 5
 
 
 class DatabaseManager:
@@ -54,6 +54,7 @@ class DatabaseManager:
                 future=True,
             )
 
+        self._fts5_available = False
         self._configure_sqlite_pragmas()
         self._session_factory = sessionmaker(
             bind=self._engine,
@@ -63,6 +64,11 @@ class DatabaseManager:
             class_=Session,
         )
         self.initialize_schema()
+
+    @property
+    def fts5_available(self) -> bool:
+        """Return True if SQLite FTS5 virtual table support is active."""
+        return self._fts5_available
 
     @property
     def engine(self) -> Engine:
@@ -92,14 +98,17 @@ class DatabaseManager:
         """Create missing tables and apply controlled, idempotent migrations without data loss."""
         with self._lock:
             Base.metadata.create_all(self._engine)
+            self._rebuild_crawl_sessions_nullable_task_if_needed()
             with self.session_scope() as session:
                 self._migrate_website_analyses_v3(session)
                 self._migrate_projects_v4(session)
+                self._migrate_crawls_v5(session)
                 migrations = [
                     (1, "initial_sqlite_persistence_schema"),
                     (2, "website_intelligence_reports_schema"),
                     (3, "website_intelligence_crawler_and_profiles_schema"),
                     (4, "projects_and_project_scoping_schema"),
+                    (5, "multi_page_crawler_and_fts_schema"),
                 ]
                 for ver, mig_name in migrations:
                     existing = session.scalar(
@@ -284,6 +293,152 @@ class DatabaseManager:
                 "ON projects (root_domain) WHERE status = 'active'"
             )
         )
+
+    def _rebuild_crawl_sessions_nullable_task_if_needed(self) -> None:
+        """Ensure crawl_sessions.task_id is nullable on databases created before v5."""
+        raw_conn = self._engine.raw_connection()
+        try:
+            cursor = raw_conn.cursor()
+            try:
+                cursor.execute("PRAGMA table_info(crawl_sessions)")
+                cols_info = cursor.fetchall()
+                task_col = next((row for row in cols_info if str(row[1]) == "task_id"), None)
+                if task_col is None or int(task_col[3]) == 0:
+                    return
+
+                existing_names = {str(row[1]) for row in cols_info}
+                has_project_id = "project_id" in existing_names
+                has_summary = "summary_json" in existing_names
+
+                cursor.execute("PRAGMA foreign_keys=OFF")
+                cursor.execute("BEGIN")
+                cursor.execute(
+                    """
+                    CREATE TABLE crawl_sessions_v5 (
+                        crawl_id VARCHAR(64) PRIMARY KEY,
+                        task_id VARCHAR(64) REFERENCES tasks(task_id) ON DELETE CASCADE,
+                        project_id VARCHAR(64) REFERENCES projects(project_id) ON DELETE CASCADE,
+                        seed_url VARCHAR(2048) NOT NULL,
+                        root_domain VARCHAR(255) NOT NULL,
+                        status VARCHAR(32) NOT NULL,
+                        max_pages INTEGER NOT NULL DEFAULT 10,
+                        max_depth INTEGER NOT NULL DEFAULT 2,
+                        use_sitemap BOOLEAN NOT NULL DEFAULT 1,
+                        sitemap_found BOOLEAN NOT NULL DEFAULT 0,
+                        urls_discovered INTEGER NOT NULL DEFAULT 0,
+                        pages_crawled INTEGER NOT NULL DEFAULT 0,
+                        pages_failed INTEGER NOT NULL DEFAULT 0,
+                        pages_skipped INTEGER NOT NULL DEFAULT 0,
+                        total_bytes_fetched INTEGER NOT NULL DEFAULT 0,
+                        summary_json TEXT,
+                        error TEXT,
+                        started_at DATETIME NOT NULL,
+                        completed_at DATETIME
+                    )
+                    """
+                )
+                proj_expr = "project_id" if has_project_id else "NULL"
+                summary_expr = "summary_json" if has_summary else "NULL"
+                cursor.execute(
+                    f"""
+                    INSERT INTO crawl_sessions_v5 (
+                        crawl_id, task_id, project_id, seed_url, root_domain, status,
+                        max_pages, max_depth, use_sitemap, sitemap_found,
+                        urls_discovered, pages_crawled, pages_failed, pages_skipped,
+                        total_bytes_fetched, summary_json, error, started_at, completed_at
+                    )
+                    SELECT
+                        crawl_id, task_id, {proj_expr}, seed_url, root_domain, status,
+                        max_pages, max_depth, use_sitemap, sitemap_found,
+                        urls_discovered, pages_crawled, pages_failed, pages_skipped,
+                        total_bytes_fetched, {summary_expr}, error, started_at, completed_at
+                    FROM crawl_sessions
+                    """
+                )
+                cursor.execute("DROP TABLE crawl_sessions")
+                cursor.execute("ALTER TABLE crawl_sessions_v5 RENAME TO crawl_sessions")
+                cursor.execute(
+                    "CREATE INDEX IF NOT EXISTS ix_crawl_sessions_task_id ON crawl_sessions (task_id)"
+                )
+                cursor.execute(
+                    "CREATE INDEX IF NOT EXISTS ix_crawl_sessions_project_id ON crawl_sessions (project_id)"
+                )
+                cursor.execute(
+                    "CREATE INDEX IF NOT EXISTS ix_crawl_sessions_root_domain ON crawl_sessions (root_domain)"
+                )
+                cursor.execute(
+                    "CREATE INDEX IF NOT EXISTS ix_crawl_sessions_status ON crawl_sessions (status)"
+                )
+                cursor.execute(
+                    "CREATE INDEX IF NOT EXISTS ix_crawl_sessions_started_at ON crawl_sessions (started_at)"
+                )
+                cursor.execute(
+                    "CREATE INDEX IF NOT EXISTS ix_crawl_sessions_domain_started ON crawl_sessions (root_domain, started_at)"
+                )
+                raw_conn.commit()
+            except Exception:
+                raw_conn.rollback()
+                raise
+            finally:
+                cursor.execute("PRAGMA foreign_keys=ON")
+                cursor.close()
+        finally:
+            raw_conn.close()
+
+    def _migrate_crawls_v5(self, session: Session) -> None:
+        """Idempotently add crawler summary, page metadata/text columns, and FTS5 table."""
+        cs_cols = {
+            str(row[1])
+            for row in session.execute(text("PRAGMA table_info(crawl_sessions)")).all()
+        }
+        if "summary_json" not in cs_cols:
+            session.execute(text("ALTER TABLE crawl_sessions ADD COLUMN summary_json TEXT"))
+
+        cp_cols = {
+            str(row[1])
+            for row in session.execute(text("PRAGMA table_info(crawled_pages)")).all()
+        }
+        if "project_id" not in cp_cols:
+            session.execute(
+                text(
+                    "ALTER TABLE crawled_pages ADD COLUMN project_id VARCHAR(64) "
+                    "REFERENCES projects(project_id) ON DELETE CASCADE"
+                )
+            )
+        if "meta_description" not in cp_cols:
+            session.execute(text("ALTER TABLE crawled_pages ADD COLUMN meta_description TEXT"))
+        if "word_count" not in cp_cols:
+            session.execute(
+                text(
+                    "ALTER TABLE crawled_pages ADD COLUMN word_count INTEGER NOT NULL DEFAULT 0"
+                )
+            )
+        if "language" not in cp_cols:
+            session.execute(text("ALTER TABLE crawled_pages ADD COLUMN language VARCHAR(32)"))
+        if "page_text" not in cp_cols:
+            session.execute(text("ALTER TABLE crawled_pages ADD COLUMN page_text TEXT"))
+
+        session.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_crawled_pages_project_id "
+                "ON crawled_pages (project_id)"
+            )
+        )
+
+        try:
+            session.execute(
+                text(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS crawled_pages_fts "
+                    "USING fts5(page_id UNINDEXED, project_id UNINDEXED, title, page_text)"
+                )
+            )
+            self._fts5_available = True
+        except Exception as exc:
+            self._fts5_available = False
+            logger.warning(
+                "SQLite FTS5 unavailable; continuing without crawled_pages_fts",
+                extra={"error": str(exc)},
+            )
 
     @contextmanager
     def session_scope(self) -> Generator[Session, None, None]:

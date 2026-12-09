@@ -6,12 +6,19 @@ import {
   Cpu,
   Database,
   Folder,
+  HardDriveDownload,
+  Loader2,
   Lock,
   RefreshCw,
   Server,
   ShieldCheck,
 } from "lucide-react";
 import { StatusCard } from "@/components/StatusCard";
+import {
+  fetchBackups,
+  triggerBackupNow,
+  type BackupListResponse,
+} from "@/lib/backups";
 import {
   API_BASE_URL,
   fetchSystemStatus,
@@ -28,6 +35,21 @@ export function SettingsView() {
   const [toolsLoaded, setToolsLoaded] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [backupState, setBackupState] = useState<BackupListResponse | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
+  const [isBackingUp, setIsBackingUp] = useState(false);
+
+  const loadBackupState = useCallback(async () => {
+    try {
+      const data = await fetchBackups();
+      setBackupState(data);
+      setBackupError(null);
+    } catch (err) {
+      setBackupError(
+        err instanceof Error ? err.message : "Failed to load backup status."
+      );
+    }
+  }, []);
 
   const loadSettingsData = useCallback(async () => {
     setIsLoading(true);
@@ -40,17 +62,37 @@ export function SettingsView() {
       setTools(catalog);
       setToolsLoaded(true);
       setErrorMessage(null);
+      await loadBackupState();
     } catch (err) {
       setStatus(null);
       setTools([]);
       setToolsLoaded(false);
+      setBackupState(null);
       setErrorMessage(
         err instanceof Error ? err.message : "Failed to load system settings."
       );
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [loadBackupState]);
+
+  async function handleBackupNow() {
+    setIsBackingUp(true);
+    setBackupError(null);
+    try {
+      const result = await triggerBackupNow();
+      if (result.copy_warning) {
+        setBackupError(result.copy_warning);
+      }
+      await loadBackupState();
+    } catch (err) {
+      setBackupError(
+        err instanceof Error ? err.message : "Failed to run database backup."
+      );
+    } finally {
+      setIsBackingUp(false);
+    }
+  }
 
   useEffect(() => {
     void loadSettingsData();
@@ -335,6 +377,125 @@ export function SettingsView() {
           </dl>
         </StatusCard>
       </div>
+
+      {/* Database backups */}
+      <StatusCard
+        title="Database backups"
+        subtitle={
+          backupState
+            ? `Weekly automatic backups · Keeping newest ${backupState.keep_count}`
+            : "Automatic local SQLite backup schedule"
+        }
+        badge={
+          backupState
+            ? backupState.is_running || isBackingUp
+              ? "Running"
+              : backupState.last_status === "ok"
+                ? "Healthy"
+                : backupState.last_status === "failed"
+                  ? "Failed"
+                  : backupState.last_status === "skipped"
+                    ? "Skipped"
+                    : "Pending"
+            : errorMessage
+              ? "Unavailable"
+              : "Checking..."
+        }
+        tone={
+          backupState
+            ? backupState.last_status === "ok"
+              ? "ok"
+              : backupState.last_status === "failed"
+                ? "offline"
+                : "neutral"
+            : errorMessage
+              ? "offline"
+              : "neutral"
+        }
+        action={
+          <button
+            type="button"
+            onClick={() => void handleBackupNow()}
+            disabled={isBackingUp || Boolean(backupState?.is_running) || Boolean(errorMessage)}
+            className="inline-flex items-center gap-1.5 rounded-[10px] bg-[#7047EB] px-3 py-1.5 text-[12px] font-medium text-white transition-colors hover:bg-[#5F37D6] disabled:opacity-50"
+          >
+            {isBackingUp || backupState?.is_running ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>Backing up...</span>
+              </>
+            ) : (
+              <>
+                <HardDriveDownload className="h-3.5 w-3.5" />
+                <span>Backup now</span>
+              </>
+            )}
+          </button>
+        }
+      >
+        {backupError && (
+          <div
+            role="alert"
+            className="mb-3 flex items-center gap-2 rounded-[10px] border border-[#EF4444]/30 bg-[#EF4444]/10 px-3 py-2 text-[12px] text-[#EF4444]"
+          >
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            <span>{backupError}</span>
+          </div>
+        )}
+
+        <dl className="grid gap-3 text-[12px] md:grid-cols-3">
+          <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
+            <dt className="text-[var(--text-secondary)]">Last backup</dt>
+            <dd className="mt-1 font-medium text-[var(--text-primary)]">
+              {backupState?.last_backup_at
+                ? new Date(backupState.last_backup_at).toLocaleString()
+                : "None yet"}
+            </dd>
+          </div>
+          <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
+            <dt className="text-[var(--text-secondary)]">Last status</dt>
+            <dd className="mt-1 font-medium capitalize text-[var(--text-primary)]">
+              {backupState?.last_status ?? (errorMessage ? "Unavailable" : "Checking...")}
+            </dd>
+          </div>
+          <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3">
+            <dt className="text-[var(--text-secondary)]">Next scheduled backup</dt>
+            <dd className="mt-1 font-medium text-[var(--text-primary)]">
+              {backupState?.next_scheduled_backup_at
+                ? new Date(backupState.next_scheduled_backup_at).toLocaleString()
+                : "Disabled"}
+            </dd>
+          </div>
+        </dl>
+
+        <div className="mt-4">
+          <h3 className="text-[12px] font-semibold uppercase tracking-wide text-[var(--text-primary)]">
+            Available Backups ({backupState?.backups.length ?? 0})
+          </h3>
+          {!backupState || backupState.backups.length === 0 ? (
+            <p className="mt-2 rounded-[10px] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] px-3 py-4 text-center text-[12px] text-[var(--text-muted)]">
+              No backup files stored yet.
+            </p>
+          ) : (
+            <ul className="mt-2 space-y-2">
+              {backupState.backups.map((item) => (
+                <li
+                  key={item.filename}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 py-2 text-[12px]"
+                >
+                  <span className="font-mono font-medium text-[var(--text-primary)]">
+                    {item.filename}
+                  </span>
+                  <span className="text-[var(--text-secondary)]">
+                    {new Date(item.created_at).toLocaleString()} ·{" "}
+                    {item.size_mb.toFixed(2)} MB
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </StatusCard>
 
       {/* Security & Registered Tools */}
       <StatusCard

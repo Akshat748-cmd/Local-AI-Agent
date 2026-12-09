@@ -1,0 +1,168 @@
+"""Pydantic schemas for multi-page project website crawls and crawled page inspection."""
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.schemas.website import WebsiteSeoMetrics
+from app.tools.web_fetch import WebFetchResult
+
+CrawlJobStatus = Literal[
+    "queued", "running", "completed", "failed", "cancelled", "interrupted"
+]
+CrawlPageStatus = Literal["success", "failed", "skipped", "duplicate"]
+CrawlDiscoverySource = Literal["seed", "sitemap", "link"]
+
+
+class CrawlStartRequest(BaseModel):
+    """Request body to trigger a background website crawl for a project."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_pages: int = Field(default=25, ge=1, le=50)
+    max_depth: int = Field(default=3, ge=1, le=5)
+
+
+class SummaryContactItem(BaseModel):
+    """Unique email or phone candidate found during a crawl with source page URL."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    value: str
+    label: str | None = None
+    source_url: str
+
+
+class SummaryAddressItem(BaseModel):
+    """Unique physical address found during a crawl with source page URL."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    value: str
+    source_url: str
+
+
+class SummarySocialItem(BaseModel):
+    """Unique social profile URL found during a crawl with source page URL."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    platform: str
+    url: str
+    source_url: str
+
+
+class ImportantPageItem(BaseModel):
+    """Important page matched during a crawl by page type."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    page_type: str
+    url: str
+    title: str | None = None
+
+
+class CrawlSiteSummary(BaseModel):
+    """Aggregated site-level facts collected across all crawled pages."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    emails: list[SummaryContactItem] = Field(default_factory=list)
+    phones: list[SummaryContactItem] = Field(default_factory=list)
+    addresses: list[SummaryAddressItem] = Field(default_factory=list)
+    social_profiles: list[SummarySocialItem] = Field(default_factory=list)
+    important_pages: dict[str, list[ImportantPageItem]] = Field(default_factory=dict)
+    logo_url: str | None = None
+
+
+class CrawlSessionDetail(BaseModel):
+    """Crawl session record with progress counters and optional site-level summary."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    crawl_id: str
+    project_id: str
+    seed_url: str
+    root_domain: str
+    status: str
+    max_pages: int
+    max_depth: int
+    use_sitemap: bool
+    sitemap_found: bool
+    urls_discovered: int
+    pages_crawled: int
+    pages_failed: int
+    pages_skipped: int
+    total_bytes_fetched: int
+    summary: CrawlSiteSummary | None = None
+    error: str | None = None
+    started_at: datetime
+    completed_at: datetime | None = None
+
+
+class CrawlSessionListResponse(BaseModel):
+    """List of crawl sessions for a project ordered newest first."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    crawls: list[CrawlSessionDetail]
+
+
+class CrawlPageListItem(BaseModel):
+    """Lightweight crawled page row for table listing (omits full page_text)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    page_id: str
+    crawl_id: str
+    project_id: str
+    requested_url: str
+    canonical_url: str
+    final_url: str | None = None
+    depth: int
+    discovery_source: str
+    http_status: int | None = None
+    fetch_status: str
+    error: str | None = None
+    page_title: str | None = None
+    meta_description: str | None = None
+    word_count: int
+    language: str | None = None
+    fetched_at: datetime
+
+
+class CrawlPageListResponse(BaseModel):
+    """Paginated list of crawled pages for a crawl session."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pages: list[CrawlPageListItem]
+    total: int
+
+
+class CrawlPageDetail(BaseModel):
+    """Complete crawled page record including full text, extracted data, and SEO metrics."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    page_id: str
+    crawl_id: str
+    project_id: str
+    requested_url: str
+    canonical_url: str
+    final_url: str | None = None
+    depth: int
+    discovery_source: str
+    http_status: int | None = None
+    fetch_status: str
+    error: str | None = None
+    page_title: str | None = None
+    meta_description: str | None = None
+    word_count: int
+    language: str | None = None
+    page_text: str | None = None
+    extracted_data: WebFetchResult | None = None
+    seo_metrics: WebsiteSeoMetrics | None = None
+    content_hash: str | None = None
+    fetched_at: datetime

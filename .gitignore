@@ -22,5 +22,6 @@ frontend/next-env.d.ts
 # Local runtime data (keep directory placeholder)
 data/*
 data/*.db
+data/backups/
 data/notes/
 !data/.gitkeep

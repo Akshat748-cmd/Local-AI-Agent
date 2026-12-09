@@ -537,10 +537,10 @@ class CrawlSessionModel(Base):
     )
 
     crawl_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    task_id: Mapped[str] = mapped_column(
+    task_id: Mapped[str | None] = mapped_column(
         String(64),
         ForeignKey("tasks.task_id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
     project_id: Mapped[str | None] = mapped_column(
@@ -561,6 +561,7 @@ class CrawlSessionModel(Base):
     pages_failed: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     pages_skipped: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     total_bytes_fetched: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    summary_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False, index=True)
     completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
@@ -588,6 +589,12 @@ class CrawledPageModel(Base):
         nullable=False,
         index=True,
     )
+    project_id: Mapped[str | None] = mapped_column(
+        String(64),
+        ForeignKey("projects.project_id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
     requested_url: Mapped[str] = mapped_column(String(2048), nullable=False)
     canonical_url: Mapped[str] = mapped_column(String(2048), nullable=False)
     final_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
@@ -597,6 +604,10 @@ class CrawledPageModel(Base):
     fetch_status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     page_title: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    meta_description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    word_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    language: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    page_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     extracted_data_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     seo_metrics_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     content_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)

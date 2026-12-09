@@ -9,14 +9,17 @@ from fastapi.responses import JSONResponse
 
 from app.api.router import api_router
 from app.config import Settings, get_settings
+from app.core.backup_scheduler import BackupScheduler
 from app.core.business_profile_store import BusinessProfileStore
 from app.core.chat_store import ChatStore
+from app.core.crawl_manager import CrawlManager
 from app.core.executor import ToolExecutor
 from app.core.logging import configure_logging, get_logger
 from app.core.planner import AgentPlanner
 from app.core.project_store import ProjectStore
 from app.core.task_manager import TaskManager
 from app.core.website_analyzer import WebsiteAnalyzerService
+from app.core.website_crawler import WebsiteCrawler
 from app.core.website_store import WebsiteAnalysisStore
 from app.database.engine import DatabaseManager
 from app.llm import OllamaClient
@@ -30,10 +33,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Run startup recovery, emit structured logs, and dispose DB pool cleanly."""
     settings: Settings = app.state.settings
     task_manager: TaskManager = app.state.task_manager
+    website_store: WebsiteAnalysisStore = app.state.website_store
+    crawl_manager: CrawlManager = app.state.crawl_manager
+    backup_scheduler: BackupScheduler = app.state.backup_scheduler
     db: DatabaseManager = app.state.db
     logger = get_logger("app.lifecycle")
 
     recovered = task_manager.recover_interrupted_tasks()
+    recovered_crawls = website_store.recover_interrupted_crawls()
+    backup_scheduler.start_background_scheduler()
     logger.info(
         "Backend application starting",
         extra={
@@ -45,12 +53,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             "ollama_model": settings.ollama_model,
             "database_path": str(db.database_path) if db.database_path else ":memory:",
             "recovered_interrupted_tasks": recovered,
+            "recovered_interrupted_crawls": recovered_crawls,
         },
     )
     try:
         yield
     finally:
         logger.info("Backend application shutting down")
+        await backup_scheduler.stop_background_scheduler()
+        await crawl_manager.shutdown()
         db.dispose()
 
 
@@ -118,9 +129,25 @@ def create_app(
     app.state.workspace_tools = resolved_workspace_tools
     app.state.notes_tools = resolved_notes_tools
     app.state.executor = resolved_executor
-    app.state.website_store = WebsiteAnalysisStore(resolved_db)
+    resolved_website_store = WebsiteAnalysisStore(resolved_db)
+    resolved_project_store = ProjectStore(resolved_db)
+    resolved_website_crawler = WebsiteCrawler(
+        website_store=resolved_website_store,
+        project_store=resolved_project_store,
+        web_fetcher=resolved_web_fetcher,
+    )
+    resolved_crawl_manager = CrawlManager(
+        website_store=resolved_website_store,
+        project_store=resolved_project_store,
+        crawler=resolved_website_crawler,
+    )
+
+    app.state.website_store = resolved_website_store
     app.state.business_profile_store = BusinessProfileStore(resolved_db)
-    app.state.project_store = ProjectStore(resolved_db)
+    app.state.project_store = resolved_project_store
+    app.state.website_crawler = resolved_website_crawler
+    app.state.crawl_manager = resolved_crawl_manager
+    app.state.backup_scheduler = BackupScheduler(resolved_db, resolved_settings)
     app.state.website_analyzer = WebsiteAnalyzerService(resolved_ollama)
 
     @app.middleware("http")

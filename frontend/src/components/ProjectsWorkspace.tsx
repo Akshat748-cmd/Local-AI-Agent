@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import Link from "next/link";
 import {
   AlertCircle,
   Archive,
@@ -425,9 +426,12 @@ export function ProjectsWorkspace() {
                         </div>
                       ) : (
                         <div className="flex flex-wrap items-center gap-2">
-                          <h4 className="text-[14.5px] font-semibold text-[var(--text-primary)]">
+                          <Link
+                            href={`/projects/${encodeURIComponent(project.project_id)}`}
+                            className="text-[14.5px] font-semibold text-[var(--text-primary)] hover:text-[var(--accent-bright)] hover:underline"
+                          >
                             {project.name}
-                          </h4>
+                          </Link>
                           <span
                             className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium capitalize ${
                               project.status === "active"
@@ -463,6 +467,12 @@ export function ProjectsWorkspace() {
 
                     {!isEditing && (
                       <div className="flex items-center gap-2">
+                        <Link
+                          href={`/projects/${encodeURIComponent(project.project_id)}`}
+                          className="inline-flex items-center gap-1.5 rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-surface-hover)]"
+                        >
+                          Open
+                        </Link>
                         <button
                           type="button"
                           onClick={() => startEditing(project)}

@@ -398,11 +398,11 @@ def test_v3_to_v4_migration_preserves_existing_business_profiles_and_data(
     finally:
         conn.close()
 
-    # Open via DatabaseManager -> runs v4 migration idempotently
+    # Open via DatabaseManager -> runs v4+ migrations idempotently
     db = DatabaseManager(db_path)
     try:
         db.initialize_schema()
-        assert CURRENT_SCHEMA_VERSION == 4
+        assert CURRENT_SCHEMA_VERSION == 5
 
         with db.session_scope() as session:
             versions = [
@@ -411,7 +411,7 @@ def test_v3_to_v4_migration_preserves_existing_business_profiles_and_data(
                     select(SchemaMigrationModel).order_by(SchemaMigrationModel.version.asc())
                 ).all()
             ]
-            assert versions == [1, 2, 3, 4]
+            assert versions == [1, 2, 3, 4, 5]
 
             for table in ("business_profiles", "crawl_sessions", "website_analyses"):
                 cols = {

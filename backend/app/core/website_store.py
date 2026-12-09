@@ -3,10 +3,12 @@
 from datetime import datetime, timezone
 import json
 from threading import RLock
+from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 
+from app.core.logging import get_logger
 from app.core.website_analyzer import WebsiteAnalysisOutcome
 from app.database.engine import DatabaseManager
 from app.database.models import (
@@ -14,6 +16,12 @@ from app.database.models import (
     CrawlSessionModel,
     WebsiteAnalysisModel,
     WebsiteFindingModel,
+)
+from app.schemas.crawls import (
+    CrawlPageDetail,
+    CrawlPageListItem,
+    CrawlSessionDetail,
+    CrawlSiteSummary,
 )
 from app.schemas.website import (
     AiAnalysisStatus,
@@ -34,6 +42,8 @@ from app.schemas.website import (
     WebsiteSeoMetrics,
 )
 from app.tools.web_fetch import WebFetchResult
+
+logger = get_logger(__name__)
 
 
 class WebsiteAnalysisStore:
@@ -186,7 +196,7 @@ class WebsiteAnalysisStore:
     def create_crawl_session(
         self,
         *,
-        task_id: str,
+        task_id: str | None = None,
         seed_url: str,
         root_domain: str,
         project_id: str | None = None,
@@ -215,6 +225,7 @@ class WebsiteAnalysisStore:
                 pages_failed=0,
                 pages_skipped=0,
                 total_bytes_fetched=0,
+                summary_json=None,
                 error=None,
                 started_at=now,
                 completed_at=None,
@@ -234,6 +245,7 @@ class WebsiteAnalysisStore:
         pages_failed: int | None = None,
         pages_skipped: int | None = None,
         total_bytes_fetched: int | None = None,
+        summary: dict[str, Any] | None = None,
         error: str | None = None,
         completed_at: datetime | None = None,
     ) -> CrawlSessionRecord:
@@ -256,12 +268,188 @@ class WebsiteAnalysisStore:
                 row.pages_skipped = pages_skipped
             if total_bytes_fetched is not None:
                 row.total_bytes_fetched = total_bytes_fetched
+            if summary is not None:
+                row.summary_json = json.dumps(summary, separators=(",", ":"))
             if error is not None:
                 row.error = error
             if completed_at is not None:
                 row.completed_at = completed_at
             session.flush()
             return self._crawl_row_to_record(row)
+
+    def has_active_crawl(self, project_id: str) -> bool:
+        """Return True if project_id currently has a queued or running crawl session."""
+        with self._lock, self._db.session_scope() as session:
+            row = session.scalar(
+                select(CrawlSessionModel).where(
+                    CrawlSessionModel.project_id == project_id,
+                    CrawlSessionModel.status.in_(("queued", "running", "RUNNING")),
+                )
+            )
+            return row is not None
+
+    def recover_interrupted_crawls(self) -> int:
+        """Mark any crawl sessions still queued/running on startup as interrupted."""
+        now = datetime.now(timezone.utc)
+        recovered = 0
+        with self._lock, self._db.session_scope() as session:
+            rows = session.scalars(
+                select(CrawlSessionModel).where(
+                    CrawlSessionModel.status.in_(("queued", "running", "RUNNING"))
+                )
+            ).all()
+            for row in rows:
+                row.status = "interrupted"
+                if row.completed_at is None:
+                    row.completed_at = now
+                if not row.error:
+                    row.error = "Crawl interrupted by application restart."
+                recovered += 1
+        return recovered
+
+    def get_project_crawl_session(
+        self,
+        project_id: str,
+        crawl_id: str,
+    ) -> CrawlSessionDetail | None:
+        """Retrieve a crawl session strictly scoped to project_id."""
+        with self._lock, self._db.session_scope() as session:
+            row = session.scalar(
+                select(CrawlSessionModel).where(
+                    CrawlSessionModel.crawl_id == crawl_id,
+                    CrawlSessionModel.project_id == project_id,
+                )
+            )
+            if row is None:
+                return None
+            return self._crawl_row_to_detail(row)
+
+    def list_project_crawl_sessions(
+        self,
+        project_id: str,
+        *,
+        limit: int = 50,
+    ) -> list[CrawlSessionDetail]:
+        """List crawl sessions for project_id ordered newest-first."""
+        with self._lock, self._db.session_scope() as session:
+            rows = session.scalars(
+                select(CrawlSessionModel)
+                .where(CrawlSessionModel.project_id == project_id)
+                .order_by(CrawlSessionModel.started_at.desc(), CrawlSessionModel.crawl_id.desc())
+                .limit(limit)
+            ).all()
+            return [self._crawl_row_to_detail(row) for row in rows]
+
+    def list_project_crawl_pages(
+        self,
+        project_id: str,
+        crawl_id: str,
+        *,
+        status: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> tuple[list[CrawlPageListItem], int] | None:
+        """List paginated crawled pages scoped to project_id and crawl_id."""
+        with self._lock, self._db.session_scope() as session:
+            crawl_row = session.scalar(
+                select(CrawlSessionModel).where(
+                    CrawlSessionModel.crawl_id == crawl_id,
+                    CrawlSessionModel.project_id == project_id,
+                )
+            )
+            if crawl_row is None:
+                return None
+
+            base_filter = [
+                CrawledPageModel.crawl_id == crawl_id,
+                CrawledPageModel.project_id == project_id,
+            ]
+            if status is not None and status.strip():
+                base_filter.append(CrawledPageModel.fetch_status == status.strip())
+
+            total = int(
+                session.scalar(
+                    select(func.count()).select_from(CrawledPageModel).where(*base_filter)
+                )
+                or 0
+            )
+            rows = session.scalars(
+                select(CrawledPageModel)
+                .where(*base_filter)
+                .order_by(CrawledPageModel.depth.asc(), CrawledPageModel.fetched_at.asc())
+                .offset(offset)
+                .limit(limit)
+            ).all()
+            items = [
+                CrawlPageListItem(
+                    page_id=row.page_id,
+                    crawl_id=row.crawl_id,
+                    project_id=row.project_id or project_id,
+                    requested_url=row.requested_url,
+                    canonical_url=row.canonical_url,
+                    final_url=row.final_url,
+                    depth=row.depth,
+                    discovery_source=row.discovery_source,
+                    http_status=row.http_status,
+                    fetch_status=row.fetch_status,
+                    error=row.error,
+                    page_title=row.page_title,
+                    meta_description=row.meta_description,
+                    word_count=row.word_count,
+                    language=row.language,
+                    fetched_at=row.fetched_at,
+                )
+                for row in rows
+            ]
+            return items, total
+
+    def get_project_crawled_page(
+        self,
+        project_id: str,
+        page_id: str,
+    ) -> CrawlPageDetail | None:
+        """Retrieve full crawled page detail strictly scoped to project_id."""
+        with self._lock, self._db.session_scope() as session:
+            row = session.scalar(
+                select(CrawledPageModel).where(
+                    CrawledPageModel.page_id == page_id,
+                    CrawledPageModel.project_id == project_id,
+                )
+            )
+            if row is None:
+                return None
+            extracted = (
+                WebFetchResult.model_validate(json.loads(row.extracted_data_json))
+                if row.extracted_data_json is not None
+                else None
+            )
+            seo = (
+                WebsiteSeoMetrics.model_validate(json.loads(row.seo_metrics_json))
+                if row.seo_metrics_json is not None
+                else None
+            )
+            return CrawlPageDetail(
+                page_id=row.page_id,
+                crawl_id=row.crawl_id,
+                project_id=row.project_id or project_id,
+                requested_url=row.requested_url,
+                canonical_url=row.canonical_url,
+                final_url=row.final_url,
+                depth=row.depth,
+                discovery_source=row.discovery_source,
+                http_status=row.http_status,
+                fetch_status=row.fetch_status,
+                error=row.error,
+                page_title=row.page_title,
+                meta_description=row.meta_description,
+                word_count=row.word_count,
+                language=row.language,
+                page_text=row.page_text,
+                extracted_data=extracted,
+                seo_metrics=seo,
+                content_hash=row.content_hash,
+                fetched_at=row.fetched_at,
+            )
 
     def get_crawl_session(self, crawl_id: str) -> CrawlSessionRecord | None:
         """Retrieve a CrawlSession by crawl_id."""
@@ -300,6 +488,7 @@ class WebsiteAnalysisStore:
         crawl_id: str,
         requested_url: str,
         canonical_url: str,
+        project_id: str | None = None,
         depth: int = 0,
         discovery_source: DiscoverySource = "seed",
         fetch_status: PageFetchStatus = "COMPLETED",
@@ -307,6 +496,10 @@ class WebsiteAnalysisStore:
         http_status: int | None = None,
         error: str | None = None,
         page_title: str | None = None,
+        meta_description: str | None = None,
+        word_count: int = 0,
+        language: str | None = None,
+        page_text: str | None = None,
         extracted_data: WebFetchResult | None = None,
         seo_metrics: WebsiteSeoMetrics | None = None,
         content_hash: str | None = None,
@@ -329,11 +522,17 @@ class WebsiteAnalysisStore:
             if page_title is not None
             else (extracted_data.page_title if extracted_data is not None else None)
         )
+        resolved_meta_desc = (
+            meta_description
+            if meta_description is not None
+            else (extracted_data.meta_description if extracted_data is not None else None)
+        )
 
         with self._lock, self._db.session_scope() as session:
             row = CrawledPageModel(
                 page_id=page_id,
                 crawl_id=crawl_id,
+                project_id=project_id,
                 requested_url=requested_url[:2048],
                 canonical_url=canonical_url[:2048],
                 final_url=final_url[:2048] if final_url else None,
@@ -343,6 +542,10 @@ class WebsiteAnalysisStore:
                 fetch_status=fetch_status,
                 error=error,
                 page_title=resolved_title[:500] if resolved_title else None,
+                meta_description=resolved_meta_desc,
+                word_count=word_count,
+                language=language[:32] if language else None,
+                page_text=page_text,
                 extracted_data_json=extracted_json,
                 seo_metrics_json=seo_json,
                 content_hash=content_hash[:128] if content_hash else None,
@@ -350,6 +553,27 @@ class WebsiteAnalysisStore:
             )
             session.add(row)
             session.flush()
+
+            if self._db.fts5_available:
+                try:
+                    session.execute(
+                        text(
+                            "INSERT INTO crawled_pages_fts (page_id, project_id, title, page_text) "
+                            "VALUES (:page_id, :project_id, :title, :page_text)"
+                        ),
+                        {
+                            "page_id": page_id,
+                            "project_id": project_id or "",
+                            "title": resolved_title or "",
+                            "page_text": page_text or "",
+                        },
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to insert crawled_pages_fts row; continuing",
+                        extra={"page_id": page_id, "error": str(exc)},
+                    )
+
             return self._page_row_to_record(row)
 
     def get_crawled_page(self, page_id: str) -> CrawledPageRecord | None:
@@ -455,6 +679,7 @@ class WebsiteAnalysisStore:
     @staticmethod
     def _crawl_row_to_record(row: CrawlSessionModel) -> CrawlSessionRecord:
         status: CrawlSessionStatus = row.status  # type: ignore[assignment]
+        summary_data = json.loads(row.summary_json) if row.summary_json else None
         return CrawlSessionRecord(
             crawl_id=row.crawl_id,
             task_id=row.task_id,
@@ -471,6 +696,35 @@ class WebsiteAnalysisStore:
             pages_failed=row.pages_failed,
             pages_skipped=row.pages_skipped,
             total_bytes_fetched=row.total_bytes_fetched,
+            summary=summary_data,
+            error=row.error,
+            started_at=row.started_at,
+            completed_at=row.completed_at,
+        )
+
+    @staticmethod
+    def _crawl_row_to_detail(row: CrawlSessionModel) -> CrawlSessionDetail:
+        summary_obj = (
+            CrawlSiteSummary.model_validate(json.loads(row.summary_json))
+            if row.summary_json
+            else None
+        )
+        return CrawlSessionDetail(
+            crawl_id=row.crawl_id,
+            project_id=row.project_id or "",
+            seed_url=row.seed_url,
+            root_domain=row.root_domain,
+            status=row.status,
+            max_pages=row.max_pages,
+            max_depth=row.max_depth,
+            use_sitemap=row.use_sitemap,
+            sitemap_found=row.sitemap_found,
+            urls_discovered=row.urls_discovered,
+            pages_crawled=row.pages_crawled,
+            pages_failed=row.pages_failed,
+            pages_skipped=row.pages_skipped,
+            total_bytes_fetched=row.total_bytes_fetched,
+            summary=summary_obj,
             error=row.error,
             started_at=row.started_at,
             completed_at=row.completed_at,
@@ -493,6 +747,7 @@ class WebsiteAnalysisStore:
         return CrawledPageRecord(
             page_id=row.page_id,
             crawl_id=row.crawl_id,
+            project_id=row.project_id,
             requested_url=row.requested_url,
             canonical_url=row.canonical_url,
             final_url=row.final_url,
@@ -502,6 +757,10 @@ class WebsiteAnalysisStore:
             fetch_status=status,
             error=row.error,
             page_title=row.page_title,
+            meta_description=row.meta_description,
+            word_count=row.word_count,
+            language=row.language,
+            page_text=row.page_text,
             extracted_data=extracted,
             seo_metrics=seo,
             content_hash=row.content_hash,

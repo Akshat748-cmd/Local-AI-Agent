@@ -25,10 +25,29 @@ ExtractionCompleteness = Literal["complete", "partial", "empty"]
 AiAnalysisStatus = Literal["completed", "unavailable", "error"]
 AnalysisScope = Literal["single_page", "multi_page"]
 CrawlSessionStatus = Literal[
-    "RUNNING", "COMPLETED", "PARTIAL", "FAILED", "CANCELLED", "NEEDS_REVIEW"
+    "queued",
+    "running",
+    "completed",
+    "failed",
+    "cancelled",
+    "interrupted",
+    "RUNNING",
+    "COMPLETED",
+    "PARTIAL",
+    "FAILED",
+    "CANCELLED",
+    "NEEDS_REVIEW",
 ]
-PageFetchStatus = Literal["COMPLETED", "FAILED", "SKIPPED"]
-DiscoverySource = Literal["seed", "sitemap", "internal_link"]
+PageFetchStatus = Literal[
+    "success",
+    "failed",
+    "skipped",
+    "duplicate",
+    "COMPLETED",
+    "FAILED",
+    "SKIPPED",
+]
+DiscoverySource = Literal["seed", "sitemap", "link", "internal_link"]
 
 
 class EvidenceFinding(BaseModel):
@@ -278,7 +297,7 @@ class CrawlSessionRecord(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     crawl_id: str
-    task_id: str
+    task_id: str | None = None
     project_id: str | None = None
     seed_url: str
     root_domain: str
@@ -292,6 +311,7 @@ class CrawlSessionRecord(BaseModel):
     pages_failed: int
     pages_skipped: int
     total_bytes_fetched: int
+    summary: dict[str, Any] | None = None
     error: str | None = None
     started_at: datetime
     completed_at: datetime | None = None
@@ -304,6 +324,7 @@ class CrawledPageRecord(BaseModel):
 
     page_id: str
     crawl_id: str
+    project_id: str | None = None
     requested_url: str
     canonical_url: str
     final_url: str | None = None
@@ -313,6 +334,10 @@ class CrawledPageRecord(BaseModel):
     fetch_status: PageFetchStatus
     error: str | None = None
     page_title: str | None = None
+    meta_description: str | None = None
+    word_count: int = 0
+    language: str | None = None
+    page_text: str | None = None
     extracted_data: WebFetchResult | None = None
     seo_metrics: WebsiteSeoMetrics | None = None
     content_hash: str | None = None

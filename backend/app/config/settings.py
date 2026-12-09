@@ -39,6 +39,12 @@ class Settings(BaseSettings):
     database_path: str = Field(default=str(PROJECT_ROOT / "data" / "agent.db"))
     sqlite_busy_timeout_ms: int = Field(default=5000, ge=100, le=60000)
 
+    backup_enabled: bool = Field(default=True)
+    backup_dir: str = Field(default=str(PROJECT_ROOT / "data" / "backups"))
+    backup_interval_days: int = Field(default=7, ge=1, le=365)
+    backup_keep_count: int = Field(default=8, ge=1, le=100)
+    backup_copy_dir: str = Field(default="")
+
     workspace_root: str = Field(default=str(PROJECT_ROOT))
     workspace_list_max_entries: int = Field(default=200, ge=1, le=2000)
     workspace_read_max_bytes: int = Field(default=131072, ge=1024, le=2097152)
@@ -64,6 +70,14 @@ class Settings(BaseSettings):
         if isinstance(value, list):
             return [str(item).strip() for item in value if str(item).strip()]
         raise ValueError("cors_origins must be a list or comma-separated string")
+
+    @field_validator("backup_copy_dir", mode="before")
+    @classmethod
+    def normalize_backup_copy_dir(cls, value: object) -> str:
+        """Trim whitespace on optional secondary backup directory."""
+        if value is None:
+            return ""
+        return str(value).strip()
 
     @field_validator("ollama_base_url")
     @classmethod

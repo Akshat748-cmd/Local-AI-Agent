@@ -71,14 +71,30 @@ py -3.11 --version
 
 ## 6. SQLite Database Lock or Recovery
 
-**Fix:**
-1. Stop the backend cleanly with `stop-agent.bat`.
-2. Create a safe backup before inspecting or restoring (from the repository root):
+### Manual Restore from Backup (Recommended)
+1. Stop the backend and frontend completely (`stop-agent.bat` on Windows, or `Ctrl+C` in the terminal windows on macOS/Linux).
+2. Choose a backup file from `data/backups/agent-YYYYMMDD-HHMMSS.db`.
+3. Copy it over the active database file (`data/agent.db`), removing any stale `-wal` / `-shm` sidecar files:
+   ```bash
+   # macOS / Linux (from repo root)
+   rm -f data/agent.db-wal data/agent.db-shm
+   cp data/backups/agent-YYYYMMDD-HHMMSS.db data/agent.db
+   ```
+   ```powershell
+   # Windows PowerShell (from repo root)
+   Remove-Item -Force -ErrorAction SilentlyContinue data\agent.db-wal, data\agent.db-shm
+   Copy-Item -Force data\backups\agent-YYYYMMDD-HHMMSS.db data\agent.db
+   ```
+4. Start the backend and frontend again.
+
+### CLI Backup & Restore
+1. Stop the backend cleanly first.
+2. Create a safe hot backup before inspecting or restoring (from `backend/`):
    ```powershell
    cd backend
    .\.venv\Scripts\python.exe -m app.database.backup
    ```
-3. To restore a known-good backup (from `backend/`):
+3. Or restore via the CLI utility (from `backend/`):
    ```powershell
    .\.venv\Scripts\python.exe -m app.database.backup --restore "..\data\backups\<backup>.db"
    ```

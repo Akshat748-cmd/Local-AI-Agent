@@ -1,6 +1,7 @@
 """SSRF-protected website analyzer tool (web.fetch_page)."""
 
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import ipaddress
 import re
@@ -87,6 +88,16 @@ class WebFetchContentTypeError(WebFetchError):
 class WebFetchHttpError(WebFetchError):
     """Raised on HTTP errors or transport failures."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        uncertain: bool = False,
+    ) -> None:
+        super().__init__(message, uncertain=uncertain)
+        self.status_code = status_code
+
 
 class WebFetchArgs(BaseModel):
     """Strict argument contract for web.fetch_page."""
@@ -116,13 +127,16 @@ class WebLinkInfo(BaseModel):
 
 
 class WebFetchHeadings(BaseModel):
-    """Extracted H1-H3 headings from HTML."""
+    """Extracted H1-H6 headings from HTML."""
 
     model_config = ConfigDict(extra="forbid")
 
     h1: list[str] = Field(default_factory=list)
     h2: list[str] = Field(default_factory=list)
     h3: list[str] = Field(default_factory=list)
+    h4: list[str] = Field(default_factory=list)
+    h5: list[str] = Field(default_factory=list)
+    h6: list[str] = Field(default_factory=list)
 
 
 class WebFetchResult(BaseModel):
@@ -423,6 +437,9 @@ def extract_html_content(
         h1=_collect_headings("h1"),
         h2=_collect_headings("h2"),
         h3=_collect_headings("h3"),
+        h4=_collect_headings("h4"),
+        h5=_collect_headings("h5"),
+        h6=_collect_headings("h6"),
     )
 
     try:
@@ -536,6 +553,54 @@ def extract_html_content(
     )
 
 
+def _truncate_utf8_bytes(text: str, max_bytes: int) -> str:
+    """Truncate text cleanly without splitting multi-byte UTF-8 sequences."""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore").rstrip()
+
+
+def extract_html_crawl_bundle(
+    html_bytes: bytes,
+    *,
+    requested_url: str,
+    final_url: str,
+    http_status: int,
+    max_readable_chars: int = 102_400,
+    max_page_text_bytes: int = 102_400,
+) -> tuple[WebFetchResult, str, str | None]:
+    """Extract WebFetchResult plus 100 KB-capped page_text and HTML lang attribute."""
+    decoded = html_bytes.decode("utf-8", errors="replace")
+    lang_soup = BeautifulSoup(decoded, "lxml")
+    html_tag = lang_soup.find("html")
+    raw_lang = html_tag.get("lang") if html_tag is not None else None
+    language: str | None = None
+    if isinstance(raw_lang, str) and raw_lang.strip():
+        language = raw_lang.strip()[:32]
+
+    result = extract_html_content(
+        html_bytes,
+        requested_url=requested_url,
+        final_url=final_url,
+        http_status=http_status,
+        max_readable_chars=max_readable_chars,
+    )
+    page_text = _truncate_utf8_bytes(result.readable_text, max_page_text_bytes)
+    return result, page_text, language
+
+
+@dataclass(frozen=True)
+class RawFetchResult:
+    """Raw HTTP response bytes returned by WebPageFetcher.fetch_raw."""
+
+    requested_url: str
+    final_url: str
+    http_status: int
+    media_type: str
+    body_bytes: bytes
+
+
 class _SSRFPinnedNetworkBackend(AnyIOBackend):
     """Network backend that pins TCP connections strictly to validated public IPs.
 
@@ -592,6 +657,8 @@ class _SafePinnedTransport(httpx.AsyncHTTPTransport):
 class WebPageFetcher:
     """Bounded, SSRF-hardened async fetcher implementing web.fetch_page."""
 
+    USER_AGENT = "LocalAIAgent-WebAnalyzer/0.1"
+
     def __init__(
         self,
         *,
@@ -611,16 +678,22 @@ class WebPageFetcher:
         self._dns_resolver = dns_resolver
         self._transport = transport
 
-    async def fetch(self, args: WebFetchArgs) -> WebFetchResult:
-        """Fetch and analyze a public HTML page with strict SSRF and size guards."""
-        current_url = validate_public_url(args.url, dns_resolver=self._dns_resolver)
+    async def fetch_raw(
+        self,
+        url: str,
+        *,
+        allowed_content_types: frozenset[str] | None = ALLOWED_CONTENT_TYPES,
+        accept_header: str = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+    ) -> RawFetchResult:
+        """Fetch raw bytes from a public HTTP/HTTPS URL with strict SSRF and size guards."""
+        current_url = validate_public_url(url, dns_resolver=self._dns_resolver)
         timeout = httpx.Timeout(
             timeout=self._read_timeout,
             connect=self._connect_timeout,
         )
         headers: dict[str, Any] = {
-            "User-Agent": "LocalAIAgent-WebAnalyzer/0.1",
-            "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+            "User-Agent": self.USER_AGENT,
+            "Accept": accept_header,
         }
         active_transport = self._transport or _SafePinnedTransport(self._dns_resolver)
 
@@ -642,7 +715,8 @@ class WebPageFetcher:
                             location = response.headers.get("location")
                             if not location:
                                 raise WebFetchHttpError(
-                                    f"Redirect status {response.status_code} missing Location header."
+                                    f"Redirect status {response.status_code} missing Location header.",
+                                    status_code=response.status_code,
                                 )
                             next_url = urljoin(current_url, location.strip())
                             current_url = validate_public_url(
@@ -653,12 +727,16 @@ class WebPageFetcher:
 
                         if response.status_code >= 400:
                             raise WebFetchHttpError(
-                                f"Website returned HTTP {response.status_code}."
+                                f"Website returned HTTP {response.status_code}.",
+                                status_code=response.status_code,
                             )
 
                         content_type_raw = response.headers.get("content-type", "")
                         media_type = content_type_raw.split(";", 1)[0].strip().lower()
-                        if media_type not in ALLOWED_CONTENT_TYPES:
+                        if (
+                            allowed_content_types is not None
+                            and media_type not in allowed_content_types
+                        ):
                             raise WebFetchContentTypeError(
                                 f"Unsupported Content-Type '{media_type or 'unknown'}'; "
                                 "only HTML pages are allowed."
@@ -684,13 +762,12 @@ class WebPageFetcher:
                                 )
                             chunks.append(chunk)
 
-                        raw_bytes = b"".join(chunks)
-                        return extract_html_content(
-                            raw_bytes,
-                            requested_url=args.url,
+                        return RawFetchResult(
+                            requested_url=url,
                             final_url=str(response.url) if response.url else current_url,
                             http_status=response.status_code,
-                            max_readable_chars=self._max_readable_chars,
+                            media_type=media_type,
+                            body_bytes=b"".join(chunks),
                         )
                 except WebFetchError:
                     raise
@@ -702,3 +779,17 @@ class WebPageFetcher:
                     ) from exc
 
         raise WebFetchSecurityError("Redirect resolution terminated unexpectedly.")
+
+    async def fetch(self, args: WebFetchArgs) -> WebFetchResult:
+        """Fetch and analyze a public HTML page with strict SSRF and size guards."""
+        raw = await self.fetch_raw(
+            args.url,
+            allowed_content_types=ALLOWED_CONTENT_TYPES,
+        )
+        return extract_html_content(
+            raw.body_bytes,
+            requested_url=raw.requested_url,
+            final_url=raw.final_url,
+            http_status=raw.http_status,
+            max_readable_chars=self._max_readable_chars,
+        )

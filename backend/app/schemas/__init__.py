@@ -1,5 +1,11 @@
 """Pydantic schemas for request and response contracts."""
 
+from app.schemas.backups import (
+    BackupFileInfo,
+    BackupLastStatus,
+    BackupListResponse,
+    BackupTriggerResponse,
+)
 from app.schemas.chat import (
     ChatRequest,
     ChatResponse,
@@ -8,6 +14,15 @@ from app.schemas.chat import (
     ConversationMessage,
     ConversationMessagesResponse,
     ConversationSummary,
+)
+from app.schemas.crawls import (
+    CrawlPageDetail,
+    CrawlPageListItem,
+    CrawlPageListResponse,
+    CrawlSessionDetail,
+    CrawlSessionListResponse,
+    CrawlSiteSummary,
+    CrawlStartRequest,
 )
 from app.schemas.health import (
     BackendStatusInfo,
@@ -82,6 +97,13 @@ __all__ = [
     "ChatRequest",
     "ChatResponse",
     "ChatStatusResponse",
+    "CrawlPageDetail",
+    "CrawlPageListItem",
+    "CrawlPageListResponse",
+    "CrawlSessionDetail",
+    "CrawlSessionListResponse",
+    "CrawlSiteSummary",
+    "CrawlStartRequest",
     "CreateTaskPlanRequest",
     "DashboardSummaryResponse",
     "ExecuteTaskRequest",
@@ -92,6 +114,10 @@ __all__ = [
     "SystemStatusResponse",
     "WorkspaceStatusInfo",
     "BackendStatusInfo",
+    "BackupFileInfo",
+    "BackupLastStatus",
+    "BackupListResponse",
+    "BackupTriggerResponse",
     "DatabaseStatusInfo",
     "PlanStep",
     "ProjectCreate",
